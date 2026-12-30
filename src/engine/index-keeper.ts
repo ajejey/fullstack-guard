@@ -64,6 +64,8 @@ export class IndexKeeper {
           this.progress = { done: 0, total: stale.length };
           if (stale.length === 0) break;
         }
+        // Whoever had the turn may have finished between the list above and this turn.
+        if (stale.length > 0) stale = findStale(this.projectRoot, this.queries).stale;
         if (stale.length > 0) await this.engine.index(stale, { onProgress: (done, all) => { this.progress = { done, total: all }; } });
       }
       process.stderr.write(`fullstack-guard: index ready, ${stale.length} of ${total} files read in ${Date.now() - started} ms\n`);

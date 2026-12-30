@@ -78,6 +78,26 @@ test('two servers starting together read each file once', async (t) => {
   assert.equal(counts[0] + counts[1], files, a.log() + b.log());
 });
 
+test('a session whose turn comes just after another finished reads nothing again', async (t) => {
+  const root = shop(t);
+  const { queries } = await indexed(t, root);
+  const { IndexKeeper } = await load('engine/index-keeper.js');
+  const changed = read(root, 'lib/totals.ts') + '\nexport const VAT = 0.2;\n';
+  write(root, 'lib/totals.ts', changed);
+  const { hashSource } = await load('morph/hash.js');
+  const claim = queries.claim.bind(queries);
+  queries.claim = (...args) => {
+    // The other session finishes here: after this one made its list, before it gets the turn.
+    const { size, mtimeMs } = fs.statSync(path.join(root, 'lib/totals.ts'));
+    queries.db.prepare('UPDATE file_index SET content_hash = ? WHERE file_path = ?').run(hashSource(Buffer.from(changed)), 'lib/totals.ts');
+    queries.touchFileStamp('lib/totals.ts', mtimeMs, size);
+    return claim(...args);
+  };
+  const asked = [];
+  await new IndexKeeper(root, queries, { index: async (files) => { asked.push(...files); } }, 's').catchUp();
+  assert.deepEqual(asked, []);
+});
+
 test('type questions work in a project without TypeScript of its own', async (t) => {
   const { call } = await server(t, shop(t));
   assert.match(await call('type_info', { symbolName: 'orderTotal' }), /quantity: number/);
