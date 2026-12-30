@@ -45,8 +45,8 @@ test('init without the package installed uses npx and adds no broken hooks', (t)
 
 test('init says which parts of a project it does not read', async (t) => {
   const root = shop(t);
-  write(root, 'package.json', '{ "dependencies": { "@prisma/client": "1", "react": "1" } }');
-  assert.match(cli(root, 'init').stdout, /Not read yet: Prisma/);
+  write(root, 'package.json', '{ "dependencies": { "drizzle-orm": "1", "react": "1" } }');
+  assert.match(cli(root, 'init').stdout, /Not read yet: Drizzle/);
 });
 
 test('check passes, then fails when a field is added that validation misses', (t) => {
