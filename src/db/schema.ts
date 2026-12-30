@@ -62,7 +62,7 @@ function prepare(db: Database): Database {
 }
 
 /** Raise this whenever a table below or an extractor changes what it stores. */
-export const INDEX_VERSION = 2;
+export const INDEX_VERSION = 3;
 
 const DERIVED_TABLES = ["models", "validations", "routes", "components", "types", "relationships", "contract_status", "file_index", "claims"];
 
