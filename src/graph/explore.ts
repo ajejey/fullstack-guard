@@ -57,6 +57,7 @@ const brief = (type: string, max = 40) => { const t = type.replace(/\s+/g, " ");
 
 interface Asked {
   nodes: GraphNode[];
+  schemaModels: string[];
   files: string[];
   fields: Array<{ model: string; field: string; asked: string }>;
   words: string[];
@@ -75,7 +76,7 @@ export class Explorer {
   async answer(question: string, maxChars = DEFAULT_CHARS): Promise<string> {
     await this.graph.refresh();
     const asked = this.read(question);
-    if (asked.nodes.length === 0 && asked.fields.length === 0 && asked.files.length === 0) return this.nothing(question, asked);
+    if (asked.nodes.length === 0 && asked.fields.length === 0 && asked.files.length === 0 && asked.schemaModels.length === 0) return this.nothing(question, asked);
 
     const head: string[] = [];
     const flows = this.flows(asked);
@@ -83,6 +84,11 @@ export class Explorer {
     let inferred = flows.some((f) => f.some((e) => !e.sure));
 
     if (asked.fields.length > 0) for (const f of asked.fields) head.push(...this.fieldSection(f), "");
+    for (const name of asked.schemaModels) {
+      const model = this.queries.getModel(name)!;
+      head.push(`MODEL ${name}  (${model.filePath}:${model.lineNumber})`,
+        `  Prisma schema fields only: ${model.fields.map((f) => `${f.name}${f.required ? "*" : ""}: ${f.type}${f.isArray ? "[]" : ""}`).join(", ")}`, "");
+    }
     const models = asked.nodes.filter((n) => n.decl.kind === "model");
     for (const m of models) head.push(...this.modelSection(m), "");
     for (const f of asked.files) head.push(...this.fileSection(f), "");
@@ -111,7 +117,7 @@ export class Explorer {
   // ─── What the question is about ────────────────────────────────
 
   private read(question: string): Asked {
-    const out: Asked = { nodes: [], files: [], fields: [], words: [], ambiguous: [], unknown: [] };
+    const out: Asked = { nodes: [], schemaModels: [], files: [], fields: [], words: [], ambiguous: [], unknown: [] };
     let rest = question;
     const take = (re: RegExp, use: (m: RegExpMatchArray) => boolean) => {
       for (const m of [...rest.matchAll(re)]) if (use(m)) rest = rest.replace(m[0], " ");
@@ -171,6 +177,7 @@ export class Explorer {
       if (model) {
         const node = this.graph.model(model.name);
         if (node) addNode(node);
+        else if (model.framework === "prisma" && !out.schemaModels.includes(model.name)) out.schemaModels.push(model.name);
         continue;
       }
       const hits = this.graph.named(name).filter((n) => n.decl.kind !== "module");
@@ -185,7 +192,7 @@ export class Explorer {
     out.words = [...new Set(plain.filter((w) => w.length > 2 && !STOP.has(w)))];
 
     // Plain words find the start only when nothing was named, or add the other end when one thing was.
-    const named = out.nodes.length + out.fields.length + out.files.length;
+    const named = out.nodes.length + out.fields.length + out.files.length + out.schemaModels.length;
     if (out.words.length > 0 && named < 2) for (const n of this.byWords(out.words, named === 0 ? 4 : 1, named === 0 ? 0.4 : 0.75)) addNode(n);
     // "CartDrawer submitOrder": the handler was the point, the component only said where.
     out.nodes = out.nodes
