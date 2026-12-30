@@ -83,6 +83,8 @@ Add this to the tool's MCP settings (`.cursor/mcp.json` in Cursor):
 }
 ```
 
+The first run downloads and builds the package, which takes about 25 seconds, and some tools stop waiting before that. Run `npx -y github:ajejey/fullstack-guard --version` once first and it is ready.
+
 Codex and VS Code take the same command in a slightly different file; see their MCP pages. The server speaks standard MCP. It has been used day to day in Claude Code; reports from other tools are welcome.
 
 ## What it reads
