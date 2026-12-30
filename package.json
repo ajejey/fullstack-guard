@@ -1,0 +1,45 @@
+{
+  "name": "fullstack-guard",
+  "version": "0.1.0",
+  "description": "MCP server that gives AI coding tools deep codebase intelligence — type-aware symbol lookup, data contract tracing, JSX verification, and session continuity.",
+  "main": "dist/server.js",
+  "type": "module",
+  "bin": {
+    "fullstack-guard": "dist/server.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/server.js",
+    "dev": "tsc --watch"
+  },
+  "keywords": [
+    "mcp",
+    "tsserver",
+    "typescript",
+    "ai-coding",
+    "claude-code",
+    "cursor",
+    "windsurf",
+    "fullstack",
+    "data-contracts",
+    "session-continuity"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.27.1",
+    "better-sqlite3": "^12.11.1",
+    "chokidar": "^4.0.0",
+    "ts-morph": "^24.0.0",
+    "zod": "^3.23.0"
+  },
+  "peerDependencies": {
+    "typescript": ">=4.7.0"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.0",
+    "@types/node": "^22.0.0"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

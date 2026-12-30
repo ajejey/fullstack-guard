@@ -1,0 +1,14 @@
+node_modules/
+dist/
+*.tgz
+*.log
+
+# The index fullstack-guard builds for whichever project it runs in
+.fullstack-guard/
+
+# Local copies and OS files
+.backup-*/
+.DS_Store
+.ds_store
+Thumbs.db
+.env*
