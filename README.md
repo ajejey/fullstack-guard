@@ -3,7 +3,7 @@
 [![Tests](https://github.com/ajejey/fullstack-guard/actions/workflows/test.yml/badge.svg)](https://github.com/ajejey/fullstack-guard/actions/workflows/test.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-An [MCP](https://modelcontextprotocol.io) server for Claude Code, Cursor, Codex and any other AI tool that speaks MCP. It follows a TypeScript app from the button in a React component, through the request and the API route, to the database model, and back. Your AI asks one question and gets the code, the path through the layers, and everything a change would affect, instead of opening twenty files to work it out.
+An [MCP](https://modelcontextprotocol.io) server for Claude Code, Codex, GitHub Copilot, Grok Build (formerly Cursor) and any other AI tool that speaks MCP. It follows a TypeScript app from the button in a React component, through the request and the API route, to the database model, and back. Your AI asks one question and gets the code, the path through the layers, and everything a change would affect, instead of opening twenty files to work it out.
 
 It runs on your computer. There is no account, no telemetry, no AI model inside, and it makes no network calls.
 
@@ -67,9 +67,14 @@ npx fullstack-guard init
 /plugin install fullstack-guard@fullstack-guard
 ```
 
-### In Cursor, Codex, Windsurf, VS Code and others
+### In Codex, GitHub Copilot, Grok Build and others
 
-Add this to the tool's MCP settings (`.cursor/mcp.json` in Cursor):
+| Tool | Where the server goes |
+| --- | --- |
+| Codex | Run `codex mcp add fullstack-guard --env PROJECT_ROOT=/full/path/to/your/project -- npx -y github:ajejey/fullstack-guard` |
+| GitHub Copilot in VS Code | The JSON below, in `.mcp.json` at the top of your project |
+| Grok Build (formerly Cursor) | The JSON below, in `.cursor/mcp.json`; it kept that name |
+| Any other tool | The JSON below, in its MCP settings |
 
 ```json
 {
@@ -85,7 +90,7 @@ Add this to the tool's MCP settings (`.cursor/mcp.json` in Cursor):
 
 The first run downloads and builds the package, which takes about 25 seconds, and some tools stop waiting before that. Run `npx -y github:ajejey/fullstack-guard --version` once first and it is ready.
 
-Codex and VS Code take the same command in a slightly different file; see their MCP pages. The server speaks standard MCP. It has been used day to day in Claude Code; reports from other tools are welcome.
+These places come from each tool's own documentation. Day to day, fullstack-guard has been used in Claude Code only, so reports from the others are welcome.
 
 ## What it reads
 

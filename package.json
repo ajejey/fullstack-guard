@@ -1,7 +1,7 @@
 {
   "name": "fullstack-guard",
   "version": "0.2.0",
-  "description": "MCP server that shows Claude Code, Cursor and other AI coding tools how a TypeScript app fits together: React component to API route to Mongoose model, field by field, and what a change will break.",
+  "description": "MCP server that shows Claude Code, Codex, GitHub Copilot and other AI coding tools how a TypeScript app fits together: React component to API route to Mongoose model, field by field, and what a change will break.",
   "type": "module",
   "main": "dist/server.js",
   "bin": {
@@ -26,6 +26,8 @@
     "claude-code",
     "cursor",
     "codex",
+    "github-copilot",
+    "grok-build",
     "ai-coding",
     "coding-agent",
     "code-graph",
