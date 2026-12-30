@@ -19,7 +19,7 @@
  * Anything we print to stdout is injected into Claude's context.
  */
 
-import Database from "better-sqlite3";
+import { Database } from "../db/sqlite.js";
 import * as path from "path";
 import * as fs from "fs";
 
@@ -40,6 +40,11 @@ const DATA_KEYWORDS = [
   "request", "response", "body", "params", "query",
   "contract", "gap", "missing",
 ];
+
+/** Component names that are also how a sentence starts. */
+const SENTENCE_STARTS = new Set(["the", "this", "that", "what", "when", "where", "how", "why", "who", "can", "could", "should", "would", "will", "please", "make", "add", "fix", "show", "use", "let", "yes", "now", "then", "also", "but", "and", "for", "you", "are", "did", "does", "not", "all", "any"]);
+/** Says the prompt is about data, so a lower-case "order" probably means the model. */
+const DATA_WORDS_NEAR = /\b(models?|schemas?|fields?|routes?|endpoints?|api|types?|interfaces?|validation|database|db|documents?|collections?|contracts?)\b/i;
 
 function readStdin(): HookInput {
   try {
@@ -76,7 +81,7 @@ function main() {
   const input = readStdin();
   const prompt = input.prompt ?? "";
 
-  let db: Database.Database;
+  let db: Database;
   try {
     db = new Database(dbPath, { readonly: true });
   } catch {
@@ -112,15 +117,25 @@ function main() {
     const header =
       `[fullstack-guard] DB: ${counts.models} models · ${counts.routes} routes · ` +
       `${counts.components} components · ${counts.gaps} unresolved gaps${driftNote}. ` +
-      `Prefer get_project_context / describe_model over grep/Read for data-flow questions.`;
+      `Ask explore how something works or what a change affects; describe_model for one model's fields.`;
 
     // ─── GATE: should we auto-inject get_project_context? ────────
     const promptTokens = tokenize(prompt);
-    const promptLower = prompt.toLowerCase();
 
     const matchedKeyword = promptTokens.some((t) => DATA_KEYWORDS.includes(t));
 
     // Also check whether prompt mentions any known entity by name (case-insensitive)
+    // Whole words only: "A" and "Lot" are real component and model names, and used to
+    // match inside every sentence. A name that is also an ordinary word counts when it
+    // is written the way the code writes it ("Order", not "in order to").
+    const wordsAsWritten = new Set(prompt.match(/[A-Za-z_$][\w$]*/g) ?? []);
+    const wordsLower = new Set([...wordsAsWritten].map((w) => w.toLowerCase()));
+    const isMentioned = (name: string): boolean => {
+      if (name.length < 3) return false;
+      if (wordsAsWritten.has(name)) return !SENTENCE_STARTS.has(name.toLowerCase()) || prompt.includes("`" + name + "`");
+      const compound = /[a-z][A-Z]/.test(name);
+      return compound ? wordsLower.has(name.toLowerCase()) : DATA_WORDS_NEAR.test(prompt) && (wordsLower.has(name.toLowerCase()) || wordsLower.has(name.toLowerCase() + "s"));
+    };
     const entityNames: { kind: string; name: string }[] = [];
     try {
       const names = db.prepare(
@@ -130,7 +145,7 @@ function main() {
         "SELECT 'validation' kind, name FROM validations"
       ).all() as Array<{ kind: string; name: string }>;
       for (const n of names) {
-        if (n.name && promptLower.includes(n.name.toLowerCase())) {
+        if (n.name && isMentioned(n.name)) {
           entityNames.push(n);
         }
       }
@@ -161,7 +176,6 @@ function main() {
       // Match by keyword overlap with name
       const all = db.prepare("SELECT name, file_path, fields FROM models").all() as any[];
       modelRows = all.filter((r) => promptTokens.some((t) => r.name.toLowerCase().includes(t))).slice(0, 5);
-      if (modelRows.length === 0 && matchedKeyword) modelRows = all.slice(0, 3);
     }
 
     if (modelRows.length > 0) {
@@ -215,11 +229,12 @@ function main() {
       componentRows = all.filter((r) => promptTokens.some((t) => r.name.toLowerCase().includes(t))).slice(0, 5);
     }
     if (componentRows.length > 0) {
+      const isModel = new Set((db.prepare("SELECT name FROM models").all() as any[]).map((m) => String(m.name).toLowerCase()));
       lines.push("Relevant components:");
       for (const c of componentRows) {
         let used: any[] = [];
         try { used = JSON.parse(c.used_fields); } catch {}
-        const fields = used.slice(0, 5).map((f: any) => `${f.model}.${f.field}`).join(", ");
+        const fields = used.filter((f: any) => isModel.has(String(f.model).toLowerCase())).slice(0, 5).map((f: any) => `${f.model}.${f.field}`).join(", ");
         lines.push(`  ${c.name} (${c.file_path})${fields ? ` uses: ${fields}` : ""}`);
       }
       lines.push("");
@@ -242,9 +257,10 @@ function main() {
 
     // Recent changes (last hour) — relevant if user is iterating
     const recent = db.prepare(
-      "SELECT file_path, change_type, entity_name FROM change_log " +
-      "WHERE timestamp > datetime('now', '-1 hour') ORDER BY timestamp DESC LIMIT 5"
-    ).all() as any[];
+      // One line per file: every open session's server logs the same save.
+      "SELECT file_path, change_type, entity_name, MAX(timestamp) at FROM change_log " +
+      "WHERE timestamp > ? GROUP BY file_path ORDER BY at DESC LIMIT 5"
+    ).all(new Date(Date.now() - 3_600_000).toISOString()) as any[];
     if (recent.length > 0) {
       lines.push("Recent changes (last hour):");
       for (const r of recent) {

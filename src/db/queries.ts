@@ -5,7 +5,7 @@
  * Each function is a thin wrapper around a prepared statement.
  */
 
-import type Database from "better-sqlite3";
+import type { Database } from "./sqlite.js";
 import { sharesModelShape } from "../analyzer/type-link.js";
 
 // ─── safeParse: never crash on a bad JSON blob in the DB ──────────
@@ -60,9 +60,9 @@ export interface ComponentProp {
 // ─── Query Class ───────────────────────────────────────────────────
 
 export class DbQueries {
-  private db: Database.Database;
+  private db: Database;
 
-  constructor(db: Database.Database) {
+  constructor(db: Database) {
     this.db = db;
   }
 
@@ -242,8 +242,7 @@ export class DbQueries {
     const stmt = this.db.prepare(`
       INSERT INTO components (name, file_path, line_number, framework, props, used_props, used_fields, state_variables, api_calls, event_handlers, extracted_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(file_path) DO UPDATE SET
-        name = excluded.name,
+      ON CONFLICT(name, file_path) DO UPDATE SET
         line_number = excluded.line_number,
         framework = excluded.framework,
         props = excluded.props,
@@ -697,16 +696,96 @@ export class DbQueries {
   // Tracks the content hash and last-indexed time for each source file.
   // Lets verify_integrity detect when the DB has drifted from disk.
 
-  recordFileIndex(filePath: string, contentHash: string, entityCount: number, status: "ok" | "extraction_failed" = "ok"): void {
+  recordFileIndex(
+    filePath: string,
+    contentHash: string,
+    entityCount: number,
+    status: "ok" | "extraction_failed" = "ok",
+    stamp: { mtimeMs?: number; size?: number; deps?: string[] } = {}
+  ): void {
     this.db.prepare(`
-      INSERT INTO file_index (file_path, content_hash, indexed_at, entity_count, status)
-      VALUES (?, ?, ?, ?, ?)
+      INSERT INTO file_index (file_path, content_hash, indexed_at, entity_count, status, mtime_ms, size, deps)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(file_path) DO UPDATE SET
         content_hash = excluded.content_hash,
         indexed_at = excluded.indexed_at,
         entity_count = excluded.entity_count,
-        status = excluded.status
-    `).run(filePath, contentHash, new Date().toISOString(), entityCount, status);
+        status = excluded.status,
+        mtime_ms = excluded.mtime_ms,
+        size = excluded.size,
+        deps = excluded.deps
+    `).run(
+      filePath, contentHash, new Date().toISOString(), entityCount, status,
+      stamp.mtimeMs ?? null, stamp.size ?? null, stamp.deps?.length ? JSON.stringify(stamp.deps) : null
+    );
+  }
+
+  /** What is known about every indexed file: enough to tell which ones changed without reading them. */
+  getFileStamps(): Map<string, { hash: string; mtimeMs: number | null; size: number | null; ok: boolean; deps: string[] }> {
+    const rows = this.db.prepare("SELECT file_path, content_hash, status, mtime_ms, size, deps FROM file_index").all() as any[];
+    return new Map(rows.map((r) => [r.file_path as string, {
+      hash: r.content_hash, mtimeMs: r.mtime_ms, size: r.size, ok: r.status === "ok",
+      deps: r.deps ? safeParse<string[]>(r.deps, [], `file_index.deps ${r.file_path}`) : [],
+    }]));
+  }
+
+  /** Same content, new date (a checkout, a touch): remember the date so it isn't read again. */
+  touchFileStamp(filePath: string, mtimeMs: number, size: number): void {
+    this.db.prepare("UPDATE file_index SET mtime_ms = ?, size = ? WHERE file_path = ?").run(mtimeMs, size, filePath);
+  }
+
+  getValidationsByModel(modelName: string): Array<{ name: string; filePath: string; fields: Array<{ name: string }> }> {
+    const rows = this.db.prepare("SELECT name, file_path, fields FROM validations WHERE linked_model = ?").all(modelName) as any[];
+    return rows.map((r) => ({ name: r.name, filePath: r.file_path, fields: safeParse(r.fields, [], "validations.fields") }));
+  }
+
+  /** Read this file again even though its own text is the same: a file it was described through changed. */
+  forgetFileStamp(filePath: string): void {
+    this.db.prepare("UPDATE file_index SET content_hash = '', mtime_ms = NULL WHERE file_path = ?").run(filePath);
+  }
+
+  /** Everything known about a file that no longer exists. */
+  deleteFile(filePath: string): void {
+    this.transaction(() => {
+      for (const table of ["models", "routes", "components", "types", "validations", "relationships", "file_index"]) {
+        this.db.prepare(`DELETE FROM ${table} WHERE file_path = ?`).run(filePath);
+      }
+    });
+  }
+
+  /** Files whose description was partly read from this one (props typed in another file). */
+  getDependents(filePath: string): string[] {
+    const rows = this.db.prepare("SELECT file_path, deps FROM file_index WHERE deps LIKE ?").all(`%${JSON.stringify(filePath)}%`) as any[];
+    return rows.map((r) => r.file_path);
+  }
+
+  /**
+   * One process at a time does a piece of indexing. With several sessions open on
+   * a project, each has a server watching the same files. True when this process
+   * now holds the claim; a claim whose process is gone, or that is old, is taken over.
+   */
+  claim(key: string, value: string, maxAgeMs: number, alive: (pid: number) => boolean): boolean {
+    return this.db.transaction(() => {
+      const row = this.db.prepare("SELECT value, pid, at FROM claims WHERE key = ?").get(key) as any;
+      if (row && row.value === value && row.pid !== process.pid && Date.now() - row.at < maxAgeMs && alive(row.pid)) return false;
+      this.db.prepare(
+        "INSERT INTO claims (key, value, pid, at) VALUES (?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, pid = excluded.pid, at = excluded.at"
+      ).run(key, value, process.pid, Date.now());
+      return true;
+    });
+  }
+
+  releaseClaim(key: string): void {
+    this.db.prepare("DELETE FROM claims WHERE key = ? AND pid = ?").run(key, process.pid);
+  }
+
+  /** The latest log entry for a file, from any session, if it is recent. */
+  getLatestChange(filePath: string, sinceMs: number): { entityType: string | null; entityName: string | null; details: Record<string, unknown> | null } | undefined {
+    const row = this.db.prepare(
+      "SELECT entity_type, entity_name, details FROM change_log WHERE file_path = ? AND timestamp > ? ORDER BY id DESC LIMIT 1"
+    ).get(filePath, new Date(Date.now() - sinceMs).toISOString()) as any;
+    if (!row) return undefined;
+    return { entityType: row.entity_type, entityName: row.entity_name, details: row.details ? safeParse(row.details, null, "change_log.details") : null };
   }
 
   getFileIndex(filePath: string): { contentHash: string; indexedAt: string; entityCount: number; status: string } | undefined {
@@ -769,6 +848,6 @@ export class DbQueries {
   // Wrap a unit of work so a failure mid-way rolls back instead of leaving
   // the DB in a partial state (e.g., delete succeeded but upsert threw).
   transaction<T>(fn: () => T): T {
-    return this.db.transaction(fn)();
+    return this.db.transaction(fn);
   }
 }

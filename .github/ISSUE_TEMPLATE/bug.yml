@@ -1,0 +1,23 @@
+name: Something is wrong or missing in an answer
+description: A wrong link, a missed use, a false gap, a crash
+labels: [bug]
+body:
+  - type: textarea
+    id: asked
+    attributes:
+      label: What did you ask, and what came back?
+      description: The tool, the question, and the part of the answer that is wrong.
+    validations: { required: true }
+  - type: textarea
+    id: code
+    attributes:
+      label: The smallest code that shows it
+      description: A few lines are enough. Change the names if the code is private. This often becomes the test.
+      render: ts
+    validations: { required: true }
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: Output of `npx fullstack-guard --version` and `node --version`, your operating system, and the AI tool you use.
+    validations: { required: true }

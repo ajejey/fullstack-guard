@@ -34,6 +34,14 @@ interface ResolveContext {
 }
 
 const MAX_DEPTH = 6;
+
+/** Files whose types were read to describe another file's props, since the last call. */
+const consulted = new Set<string>();
+export function takeConsulted(): string[] {
+  const out = [...consulted];
+  consulted.clear();
+  return out;
+}
 const contexts = new WeakMap<Project, ResolveContext>();
 
 const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
@@ -69,13 +77,13 @@ function resolveModuleFile(from: SourceFile, spec: string, ctx: ResolveContext):
   const candidates = [`${base}.ts`, `${base}.tsx`, `${base}/index.ts`, `${base}/index.tsx`].map(norm);
   for (const candidate of candidates) {
     const sf = ctx.project.getSourceFile(candidate);
-    if (sf) return sf;
+    if (sf) { consulted.add(sf.getFilePath()); return sf; }
   }
   // A single-file refresh project does not hold its imports yet: parse the one file
   // that declares the props type (cheap) rather than fall back to the checker.
   for (const candidate of candidates) {
     const sf = ctx.project.addSourceFileAtPathIfExists(candidate);
-    if (sf) return sf;
+    if (sf) { consulted.add(sf.getFilePath()); return sf; }
   }
   return undefined;
 }

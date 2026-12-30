@@ -1,8 +1,8 @@
 /**
  * tools/fullstack-tools.ts
  *
- * Registers all fullstack-guard tools on the MCP server.
- * 7 new tools for data contract tracing, JSX verification, and session continuity.
+ * The tools that answer from the index: data contracts across models, routes,
+ * types and components, component checks, and session recovery.
  */
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -11,12 +11,22 @@ import * as fs from "fs";
 import * as path from "path";
 import * as crypto from "crypto";
 import type { DbQueries, ModelField } from "../db/queries.js";
-import { checkContractsForModel, checkAllContracts } from "../analyzer/contract-checker.js";
+import type { Engine } from "../engine/client.js";
+import { checkContractsForModel, checkAllContracts, missingLayers } from "../analyzer/contract-checker.js";
 import { findFieldReferences, findFieldListFiles, formatRef, isTooCommonToScan, type FieldRef } from "../analyzer/code-refs.js";
 import { inlineTypeKeys, parseNestedChange, resolveFieldPath, subDocumentFields, type NestedChange } from "../analyzer/nested-change.js";
 import { fieldFamily, isSecretField, routeCarriesModel, routePathNamesModel } from "../analyzer/route-scope.js";
 
-/** The "Code references" block of get_field_lifecycle. */
+/** Who reads and writes the field, by following types; a plain text scan when that isn't available. */
+async function fieldUseLines(engine: Engine | undefined, projectRoot: string, model: string, field: string, skipFiles: string[]): Promise<string[]> {
+  if (engine) {
+    try { return ["", ...(await engine.fieldReads(model, field))]; } catch (err: any) {
+      process.stderr.write(`fullstack-guard: field reads failed, using a text scan: ${err?.message ?? err}\n`);
+    }
+  }
+  return codeReferenceLines(projectRoot, field, skipFiles);
+}
+
 function codeReferenceLines(projectRoot: string, field: string, skipFiles: string[]): string[] {
   if (isTooCommonToScan(field)) {
     return [`  Code refs:  (skipped: "${field}" is too common a name for a text scan; grep with context instead)`];
@@ -30,10 +40,11 @@ function codeReferenceLines(projectRoot: string, field: string, skipFiles: strin
 }
 
 export function registerFullstackTools(
-  server: McpServer,
+  server: Pick<McpServer, "tool">,
   queries: DbQueries,
   sessionId: string,
-  projectRoot: string
+  projectRoot: string,
+  engine?: Engine
 ): void {
 
   // ─── describe_model ──────────────────────────────────────────
@@ -76,38 +87,34 @@ export function registerFullstackTools(
           ? checkContractsForModel(model, queries)
           : checkAllContracts(queries);
 
+        // Layers a whole model lacks: said once, not once per field.
+        const lacking = (model ? [model] : queries.getAllModels().map((m) => m.name))
+          .map((name) => ({ name, layers: missingLayers(name, queries) }))
+          .filter((m) => m.layers.length > 0);
+        const notes = lacking.length === 0 ? "" : model
+          ? `\n\n${model} has no ${lacking[0].layers.join(" and no ")} linked to it, so those layers weren't checked.`
+          : "\n\nNot checked, because the model has none linked to it:" + ["a validation schema", "a TypeScript type"]
+              .map((layer) => ({ layer, names: lacking.filter((m) => m.layers.includes(layer)).map((m) => m.name) }))
+              .filter((x) => x.names.length > 0)
+              .map((x) => `\n  ${x.layer} (${x.names.length} model${x.names.length === 1 ? "" : "s"}): ${x.names.slice(0, 12).join(", ")}${x.names.length > 12 ? ", …" : ""}`).join("");
+
         if (gaps.length === 0) {
           const scope = model ? `Model "${model}"` : "All models";
-          return { content: [{ type: "text" as const, text: `${scope}: No contract gaps found. All fields are consistent across all layers.` }] };
+          return { content: [{ type: "text" as const, text: `${scope}: no contract gaps found in the layers there are.${notes}` }] };
         }
 
-        // Group by model
-        const byModel = new Map<string, typeof gaps>();
+        // Fields with the same gap share a line.
+        const byModel = new Map<string, Map<string, string[]>>();
         for (const gap of gaps) {
-          if (!byModel.has(gap.modelName)) byModel.set(gap.modelName, []);
-          byModel.get(gap.modelName)!.push(gap);
+          const groups = byModel.get(gap.modelName) ?? byModel.set(gap.modelName, new Map()).get(gap.modelName)!;
+          groups.set(gap.gapDetails, [...(groups.get(gap.gapDetails) ?? []), gap.fieldName]);
         }
-
-        const lines: string[] = [`Contract gaps found (${gaps.length} fields with issues):\n`];
-
-        for (const [modelName, modelGaps] of byModel) {
-          lines.push(`${modelName} (${modelGaps.length} gaps):`);
-          for (const gap of modelGaps) {
-            const status = [
-              gap.inSchema ? "schema YES" : "schema NO",
-              gap.inValidation ? "validation YES" : "validation NO",
-              gap.inTypeInterface ? "type YES" : "type NO",
-              gap.inPostRoute ? "POST YES" : "POST NO",
-              gap.inGetRoute ? "GET YES" : "GET NO",
-              gap.inComponents.length > 0 ? `components: ${gap.inComponents.join(",")}` : "components: none",
-            ].join(", ");
-            lines.push(`  ${gap.fieldName}: ${status}`);
-            lines.push(`    → ${gap.gapDetails}`);
-          }
-          lines.push("");
+        const lines: string[] = [`Contract gaps: ${gaps.length} fields in ${byModel.size} model${byModel.size === 1 ? "" : "s"}. A gap can be on purpose; check before "fixing" it.\n`];
+        for (const [modelName, groups] of byModel) {
+          lines.push(`${modelName}:`);
+          for (const [details, fields] of groups) lines.push(`  ${details}: ${fields.join(", ")}`);
         }
-
-        return { content: [{ type: "text" as const, text: lines.join("\n") }] };
+        return { content: [{ type: "text" as const, text: lines.join("\n") + notes }] };
       } catch (err: any) {
         return { content: [{ type: "text" as const, text: `Error: ${err.message}` }], isError: true };
       }
@@ -212,9 +219,9 @@ export function registerFullstackTools(
           lines.push(`  Components: - none recognised by the component extractor`);
         }
 
-        // Code references: everything the structural index can't see (hooks,
-        // lib functions, server helpers, loop variables over client types).
-        lines.push(...codeReferenceLines(projectRoot, field, [modelData.filePath]));
+        // Every read and write in the code: hooks, lib functions, server helpers and
+        // loop variables included, which the component index can't see.
+        lines.push(...await fieldUseLines(engine, projectRoot, model, field, [modelData.filePath]));
 
         return { content: [{ type: "text" as const, text: lines.join("\n") }] };
       } catch (err: any) {
@@ -256,6 +263,28 @@ export function registerFullstackTools(
           lines.push(...nestedImpactLines(
             model, nested, modelData, [...linkedTypes, ...sameNameTypes], relevantRoutes, relevantComponents, projectRoot, getModel
           ));
+          return { content: [{ type: "text" as const, text: lines.join("\n") }] };
+        }
+
+        // A field that is there already is renamed, removed or changed: what matters
+        // then is every line that uses it, not where a new one would go.
+        const existing = modelData && !/^\s*(add|added|adding|new)\b/i.test(change)
+          ? modelData.fields.map((f) => f.name).filter((n) => mentionsField(change, n)).slice(0, 4)
+          : [];
+        if (modelData && existing.length > 0) {
+          for (const field of existing) {
+            lines.push(`${model}.${field} today:`);
+            const types = [...linkedTypes, ...sameNameTypes].filter((t) => t.fields.some((f) => f.name === field));
+            const checks = queries.getValidationsByModel(model).filter((v) => v.fields.some((f) => f.name === field));
+            lines.push(`  Schema: ${modelData.filePath}`);
+            if (types.length > 0) lines.push(`  Types: ${types.map((t) => `${t.name} (${t.filePath})`).join(", ")}`);
+            if (checks.length > 0) lines.push(`  Validation: ${checks.map((v) => `${v.name} (${v.filePath})`).join(", ")}`);
+            lines.push(...await fieldUseLines(engine, projectRoot, model, field, [modelData.filePath]), "");
+          }
+          lines.push(
+            "Change the certain lines with the schema; look at each likely one (~) first. Documents already saved keep the old field: " +
+            "a rename or a new required field needs a migration or a fallback when reading."
+          );
           return { content: [{ type: "text" as const, text: lines.join("\n") }] };
         }
 
@@ -549,7 +578,7 @@ export function registerFullstackTools(
         if (components.length > 0) {
           lines.push("Components:");
           for (const comp of components) {
-            const fields = comp.usedFields.map((f) => `${f.model}.${f.field}`).slice(0, 10).join(", ");
+            const fields = comp.usedFields.filter((f) => queries.getModel(f.model)).map((f) => `${f.model}.${f.field}`).slice(0, 10).join(", ");
             const apis = comp.apiCalls.map((a) => a.url).join(", ");
             lines.push(`  ${comp.name} (${comp.filePath})${fields ? ` uses: ${fields}` : ""}${apis ? ` calls: ${apis}` : ""}`);
           }

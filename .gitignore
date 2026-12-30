@@ -12,3 +12,6 @@ dist/
 .ds_store
 Thumbs.db
 .env*
+
+# Trial builds
+.build-try/

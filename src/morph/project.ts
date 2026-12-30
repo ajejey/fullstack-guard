@@ -72,6 +72,11 @@ export class MorphProject {
     }
   }
 
+  /** Add a file whose text was already read, so what is indexed is exactly what was hashed. */
+  addSourceText(absPath: string, text: string): SourceFile {
+    return this.current.createSourceFile(absPath, text, { overwrite: true });
+  }
+
   /**
    * Get a source file for analysis. Returns undefined if not found.
    */

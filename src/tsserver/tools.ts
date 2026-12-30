@@ -7,6 +7,7 @@
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import type { Engine } from "../engine/client.js";
 import { TsServerClient } from "./client.js";
 import * as path from "path";
 import * as fs from "fs";
@@ -131,7 +132,7 @@ function findSymbolColumn(projectRoot: string, file: string, line: number, symbo
 
 // ─── Register all tsserver tools ───────────────────────────────────
 
-export function registerTsServerTools(server: McpServer, tsClient: TsServerClient, projectRoot: string): void {
+export function registerTsServerTools(server: Pick<McpServer, "tool">, tsClient: TsServerClient, projectRoot: string, engine?: Engine): void {
 
   // ─── find_symbol ─────────────────────────────────────────────
   server.tool(
@@ -143,6 +144,11 @@ export function registerTsServerTools(server: McpServer, tsClient: TsServerClien
     },
     async ({ query, maxResults }) => {
       try {
+        // The code map knows every function, component, type and constant, without
+        // starting the TypeScript server. What it doesn't have (an object's keys, a
+        // library's types) is asked there.
+        const mapped = await engine?.findSymbol(query, maxResults).catch(() => []);
+        if (mapped && mapped.length > 0) return { content: [{ type: "text" as const, text: mapped.join("\n") }] };
         const results = await tsClient.findSymbol(query, maxResults);
         if (results.length === 0) {
           return { content: [{ type: "text" as const, text: `No symbols matching "${query}" found in the project.` }] };
@@ -353,6 +359,10 @@ export function registerTsServerTools(server: McpServer, tsClient: TsServerClien
     },
     async ({ symbolName }) => {
       try {
+        // Followed through imports by the code map. A method or a property has no import
+        // to follow: that is a question for the TypeScript server.
+        const mapped = await engine?.references(symbolName).catch(() => null);
+        if (mapped) return { content: [{ type: "text" as const, text: mapped }] };
         const symbols = await tsClient.findSymbol(symbolName, 20);
         const exactMatches = symbols.filter((s) => s.name === symbolName);
         if (exactMatches.length === 0) {
@@ -764,53 +774,14 @@ export function registerTsServerTools(server: McpServer, tsClient: TsServerClien
   // ─── codebase_map ────────────────────────────────────────────
   server.tool(
     "codebase_map",
-    "Get a complete map of the codebase — every source file and its exported symbols. This is the 'table of contents' for the entire project. Call this FIRST before searching individual files.",
-    {},
-    async () => {
+    "The project's folders and what each file exports. In a large project: folders with their file counts first, then pass a folder to see inside it.",
+    {
+      folder: z.string().optional().describe("Only this folder, e.g. 'lib/orders'"),
+    },
+    async ({ folder }) => {
       try {
-        // The map is built from the files tsserver has open, so it must be running.
-        await tsClient.start();
-        const lines: string[] = [];
-        lines.push(`Project: ${projectRoot}`);
-        lines.push(`Files indexed: ${tsClient.getIndexedFileCount()}`);
-        lines.push("");
-
-        const openFiles = tsClient.getOpenFilePaths();
-        const filesByDir = new Map<string, string[]>();
-
-        for (const absPath of openFiles) {
-          const rel = path.relative(projectRoot, absPath);
-          const dir = path.dirname(rel);
-          if (!filesByDir.has(dir)) filesByDir.set(dir, []);
-          filesByDir.get(dir)!.push(absPath);
-        }
-
-        const sortedDirs = [...filesByDir.keys()].sort();
-
-        for (const dir of sortedDirs) {
-          lines.push(`${dir}/`);
-          const files = filesByDir.get(dir)!.sort();
-
-          for (const absPath of files) {
-            const rel = path.relative(projectRoot, absPath);
-            const fileName = path.basename(rel);
-
-            try {
-              const tree = await tsClient.getNavTree(absPath);
-              const symbols = extractSymbolSummary(tree);
-              if (symbols.length > 0) {
-                lines.push(`  ${fileName}: ${symbols.join(", ")}`);
-              } else {
-                lines.push(`  ${fileName}`);
-              }
-            } catch {
-              lines.push(`  ${fileName}`);
-            }
-          }
-          lines.push("");
-        }
-
-        return { content: [{ type: "text" as const, text: lines.join("\n") }] };
+        if (!engine) throw new Error("the code map isn't available");
+        return { content: [{ type: "text" as const, text: await engine.map(folder) }] };
       } catch (err: any) {
         return { content: [{ type: "text" as const, text: `Error: ${err.message}` }], isError: true };
       }

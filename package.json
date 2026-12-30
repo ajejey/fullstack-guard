@@ -1,45 +1,69 @@
 {
   "name": "fullstack-guard",
-  "version": "0.1.0",
-  "description": "MCP server that gives AI coding tools deep codebase intelligence — type-aware symbol lookup, data contract tracing, JSX verification, and session continuity.",
-  "main": "dist/server.js",
+  "version": "0.2.0",
+  "description": "MCP server that shows Claude Code, Cursor and other AI coding tools how a TypeScript app fits together: React component to API route to Mongoose model, field by field, and what a change will break.",
   "type": "module",
+  "main": "dist/server.js",
   "bin": {
     "fullstack-guard": "dist/server.js"
   },
+  "files": [
+    "dist/**/*.js",
+    "CHANGELOG.md"
+  ],
   "scripts": {
     "build": "tsc",
-    "start": "node dist/server.js",
-    "dev": "tsc --watch"
+    "prepare": "tsc",
+    "dev": "tsc --watch",
+    "test": "tsc && node --test \"test/*.test.mjs\"",
+    "start": "node dist/server.js"
   },
   "keywords": [
     "mcp",
-    "tsserver",
-    "typescript",
-    "ai-coding",
+    "mcp-server",
+    "model-context-protocol",
+    "claude",
     "claude-code",
     "cursor",
-    "windsurf",
+    "codex",
+    "ai-coding",
+    "coding-agent",
+    "code-graph",
+    "codebase-intelligence",
+    "impact-analysis",
+    "call-graph",
+    "typescript",
+    "nextjs",
+    "react",
+    "express",
+    "mongoose",
+    "mongodb",
+    "zod",
     "fullstack",
-    "data-contracts",
-    "session-continuity"
+    "data-contracts"
   ],
+  "author": "Ajey",
   "license": "MIT",
-  "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.27.1",
-    "better-sqlite3": "^12.11.1",
-    "chokidar": "^4.0.0",
-    "ts-morph": "^24.0.0",
-    "zod": "^3.23.0"
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ajejey/fullstack-guard.git"
   },
-  "peerDependencies": {
-    "typescript": ">=4.7.0"
+  "homepage": "https://github.com/ajejey/fullstack-guard#readme",
+  "bugs": {
+    "url": "https://github.com/ajejey/fullstack-guard/issues"
+  },
+  "mcpName": "io.github.ajejey/fullstack-guard",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "chokidar": "^4.0.3",
+    "ts-morph": "^29.1.1",
+    "typescript": "^6.0.2",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@types/better-sqlite3": "^7.6.0",
     "@types/node": "^22.0.0"
-  },
-  "engines": {
-    "node": ">=18"
   }
 }

@@ -1,0 +1,9 @@
+{
+  "name": "fullstack-guard",
+  "description": "Shows Claude how your TypeScript app fits together, from component to route to database model, and what a change will break.",
+  "author": { "name": "Ajey", "url": "https://github.com/ajejey" },
+  "homepage": "https://github.com/ajejey/fullstack-guard",
+  "repository": "https://github.com/ajejey/fullstack-guard",
+  "license": "MIT",
+  "keywords": ["mcp", "typescript", "nextjs", "mongoose", "code-graph", "impact-analysis"]
+}

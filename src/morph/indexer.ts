@@ -6,11 +6,11 @@
  */
 
 import type { SourceFile } from "ts-morph";
-import type { MorphProject } from "./project.js";
 import type { DbQueries } from "../db/queries.js";
 import * as path from "path";
-import * as crypto from "crypto";
 import { normalizePath } from "../utils/paths.js";
+import { takeConsulted } from "./props-resolver.js";
+import { hashSource } from "./hash.js";
 
 import { extractMongooseModels, isMongooseFile } from "./extractors/mongoose.js";
 import { extractTypes } from "./extractors/types.js";
@@ -19,8 +19,13 @@ import { extractExpressRoutes, isExpressRouteFile } from "./extractors/routes-ex
 import { extractNextjsRoutes, isNextjsRouteFile } from "./extractors/routes-nextjs.js";
 import { extractReactComponents, isReactComponentFile } from "./extractors/components-react.js";
 
-function hashSource(text: string): string {
-  return crypto.createHash("sha1").update(text).digest("hex");
+export { hashSource };
+
+/** What was on disk when the file was read, so an unchanged file is never read again. */
+export interface FileStamp {
+  hash: string;
+  mtimeMs: number;
+  size: number;
 }
 
 // Run an extractor; if it throws, return [] and surface the failure to stderr
@@ -51,7 +56,8 @@ export interface IndexResult {
 export function indexFile(
   sourceFile: SourceFile,
   queries: DbQueries,
-  projectRoot: string
+  projectRoot: string,
+  stamp?: FileStamp
 ): IndexResult {
   const filePath = sourceFile.getFilePath();
   const relPath = normalizePath(path.relative(projectRoot, filePath));
@@ -63,6 +69,8 @@ export function indexFile(
     routesFound: 0,
     componentsFound: 0,
   };
+
+  takeConsulted();
 
   // Run extractors FIRST (outside the transaction). If any throws, we
   // catch it and mark that extractor's section as failed — but we never
@@ -84,6 +92,10 @@ export function indexFile(
     : null;
   const types = safeExtract("types", relPath, () => extractTypes(sourceFile));
 
+  const deps = takeConsulted()
+    .map((f) => normalizePath(path.relative(projectRoot, f)))
+    .filter((f) => f !== relPath && !f.startsWith("..") && !f.includes("node_modules/"));
+
   const allOk = [mongoose, zod, expressRoutes, nextjsRoutes, reactComponents, types]
     .filter((x): x is NonNullable<typeof x> => x !== null)
     .every((x) => x.ok);
@@ -91,6 +103,12 @@ export function indexFile(
   // Now do all writes atomically. If any upsert throws we roll back —
   // the previous state survives instead of leaving partially-deleted rows.
   queries.transaction(() => {
+    // A file that no longer holds a kind of thing must not keep its old rows.
+    if (!mongoose) queries.deleteModelsByFile(relPath);
+    if (!zod) queries.deleteValidationsByFile(relPath);
+    if (!expressRoutes && !nextjsRoutes) queries.deleteRoutesByFile(relPath);
+    if (!reactComponents) queries.deleteComponentsByFile(relPath);
+
     if (mongoose && mongoose.ok) {
       queries.deleteModelsByFile(relPath);
       for (const model of mongoose.items) {
@@ -201,47 +219,12 @@ export function indexFile(
       result.routesFound + result.componentsFound;
     queries.recordFileIndex(
       relPath,
-      hashSource(sourceFile.getFullText()),
+      stamp?.hash ?? hashSource(sourceFile.getFullText()),
       totalEntities,
-      allOk ? "ok" : "extraction_failed"
+      allOk ? "ok" : "extraction_failed",
+      { mtimeMs: stamp?.mtimeMs, size: stamp?.size, deps }
     );
   });
 
   return result;
-}
-
-/**
- * Run the full indexing pipeline on all files in the project.
- */
-export function indexAllFiles(
-  morph: MorphProject,
-  queries: DbQueries,
-  projectRoot: string
-): IndexResult {
-  const totals: IndexResult = {
-    modelsFound: 0,
-    typesFound: 0,
-    validationsFound: 0,
-    routesFound: 0,
-    componentsFound: 0,
-  };
-
-  const livePaths = new Set<string>();
-  for (const sourceFile of morph.getSourceFiles()) {
-    livePaths.add(normalizePath(path.relative(projectRoot, sourceFile.getFilePath())));
-    const result = indexFile(sourceFile, queries, projectRoot);
-    totals.modelsFound += result.modelsFound;
-    totals.typesFound += result.typesFound;
-    totals.validationsFound += result.validationsFound;
-    totals.routesFound += result.routesFound;
-    totals.componentsFound += result.componentsFound;
-  }
-
-  // Files deleted while the server was down never fired an unlink event.
-  const purged = queries.purgeFilesNotIn(livePaths);
-  if (purged.length > 0) {
-    process.stderr.write(`fullstack-guard: purged ${purged.length} file(s) no longer on disk from the index\n`);
-  }
-
-  return totals;
 }

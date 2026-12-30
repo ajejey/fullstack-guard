@@ -9,6 +9,7 @@ import { watch, type FSWatcher } from "chokidar";
 import * as path from "path";
 import * as fs from "fs";
 import { normalizePath } from "../utils/paths.js";
+import { isSkippedDir, isSourcePath, rootSourceFiles, sourceDirs } from "../utils/source-dirs.js";
 
 export type FileChangeType = "created" | "modified" | "deleted";
 
@@ -20,133 +21,47 @@ export interface FileChangeEvent {
 
 export type FileChangeHandler = (event: FileChangeEvent) => void | Promise<void>;
 
-const SKIP_DIRS = new Set([
-  "node_modules", "dist", "build", ".next", ".nuxt", "coverage",
-  ".git", ".svn", ".turbo", ".cache", "out", ".vercel", ".output",
-  "storybook-static", ".fullstack-guard",
-]);
-
-const SOURCE_EXTENSIONS = new Set([".ts", ".tsx", ".js", ".jsx", ".mts", ".cts"]);
-
-/**
- * Find source directories to watch.
- * Looks for common conventions: src/, app/, pages/, lib/, components/, etc.
- */
-function findWatchDirs(projectRoot: string): string[] {
-  const candidates = ["src", "app", "pages", "lib", "components", "hooks", "utils", "types", "models", "routes", "api"];
-  const dirs: string[] = [];
-
-  for (const dir of candidates) {
-    const fullPath = path.join(projectRoot, dir);
-    if (fs.existsSync(fullPath) && fs.statSync(fullPath).isDirectory()) {
-      dirs.push(fullPath);
-    }
-  }
-
-  // If no standard dirs found, watch the project root
-  if (dirs.length === 0) {
-    dirs.push(projectRoot);
-  }
-
-  return dirs;
-}
-
 export class FileWatcher {
   private watcher: FSWatcher | null = null;
   private projectRoot: string;
   private handlers: FileChangeHandler[] = [];
-  private ready = false;
 
   constructor(projectRoot: string) {
-    this.projectRoot = projectRoot;
+    this.projectRoot = path.resolve(projectRoot);
   }
 
   onFileChange(handler: FileChangeHandler): void {
     this.handlers.push(handler);
   }
 
-  async start(onInitialFile?: (filePath: string) => void): Promise<string[]> {
-    const initialFiles: string[] = [];
-    const watchDirs = findWatchDirs(this.projectRoot);
-
-    // chokidar v4 ignored function: receives (filePath, stats).
-    // Use stats to distinguish directories from files.
+  /** Starts watching. What is already there is not reported: engine/freshness.ts compares that with the index. */
+  start(): Promise<void> {
+    const rel = (p: string) => normalizePath(path.relative(this.projectRoot, p));
     const ignored = (filePath: string, stats?: fs.Stats) => {
-      const baseName = path.basename(filePath);
-
-      // Skip hidden files/dirs (except .mts, .cts)
-      if (baseName.startsWith(".") && !SOURCE_EXTENSIONS.has(path.extname(baseName))) {
-        return true;
-      }
-
-      // For directories, check against skip list
       if (stats?.isDirectory()) {
-        return SKIP_DIRS.has(baseName);
+        if (path.resolve(filePath) === this.projectRoot) return false;
+        return isSkippedDir(path.basename(filePath), fs.existsSync(path.join(path.dirname(filePath), "package.json")));
       }
-
-      // For files, only allow source extensions
-      if (stats?.isFile()) {
-        const ext = path.extname(baseName).toLowerCase();
-        return !SOURCE_EXTENSIONS.has(ext);
-      }
-
-      // Unknown — don't skip (let chokidar stat it)
-      return false;
+      if (stats?.isFile()) return !isSourcePath(rel(filePath));
+      return false; // unknown: let chokidar look
     };
-
     return new Promise((resolve) => {
-      this.watcher = watch(watchDirs, {
+      this.watcher = watch([...sourceDirs(this.projectRoot), ...rootSourceFiles(this.projectRoot)], {
         ignored,
         persistent: true,
-        ignoreInitial: false,
-        awaitWriteFinish: {
-          stabilityThreshold: 150,
-          pollInterval: 50,
-        },
+        ignoreInitial: true,
+        awaitWriteFinish: { stabilityThreshold: 150, pollInterval: 50 },
         followSymlinks: false,
       });
-
-      this.watcher.on("add", (filePath) => {
-        const absPath = path.isAbsolute(filePath) ? filePath : path.join(this.projectRoot, filePath);
-        if (!this.ready) {
-          initialFiles.push(absPath);
-          onInitialFile?.(absPath);
-        } else {
-          this.fireEvent({
-            type: "created",
-            filePath: absPath,
-            relativePath: normalizePath(path.relative(this.projectRoot, absPath)),
-          });
-        }
-      });
-
-      this.watcher.on("change", (filePath) => {
-        const absPath = path.isAbsolute(filePath) ? filePath : path.join(this.projectRoot, filePath);
-        if (this.ready) {
-          this.fireEvent({
-            type: "modified",
-            filePath: absPath,
-            relativePath: normalizePath(path.relative(this.projectRoot, absPath)),
-          });
-        }
-      });
-
-      this.watcher.on("unlink", (filePath) => {
-        const absPath = path.isAbsolute(filePath) ? filePath : path.join(this.projectRoot, filePath);
-        if (this.ready) {
-          this.fireEvent({
-            type: "deleted",
-            filePath: absPath,
-            relativePath: normalizePath(path.relative(this.projectRoot, absPath)),
-          });
-        }
-      });
-
-      this.watcher.on("ready", () => {
-        this.ready = true;
-        resolve(initialFiles);
-      });
-
+      const report = (type: FileChangeType) => (filePath: string) => {
+        const abs = path.isAbsolute(filePath) ? filePath : path.join(this.projectRoot, filePath);
+        const relativePath = rel(abs);
+        if (isSourcePath(relativePath)) void this.fireEvent({ type, filePath: abs, relativePath });
+      };
+      this.watcher.on("add", report("created"));
+      this.watcher.on("change", report("modified"));
+      this.watcher.on("unlink", report("deleted"));
+      this.watcher.on("ready", () => resolve());
       this.watcher.on("error", (error) => {
         process.stderr.write(`fullstack-guard watcher error: ${error}\n`);
       });
@@ -157,12 +72,7 @@ export class FileWatcher {
     if (this.watcher) {
       await this.watcher.close();
       this.watcher = null;
-      this.ready = false;
     }
-  }
-
-  isReady(): boolean {
-    return this.ready;
   }
 
   private async fireEvent(event: FileChangeEvent): Promise<void> {

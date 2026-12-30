@@ -1,0 +1,21 @@
+name: Support another framework or database
+description: Prisma, Drizzle, tRPC, Hono, Vue, …
+labels: [framework]
+body:
+  - type: input
+    id: name
+    attributes: { label: Which one? }
+    validations: { required: true }
+  - type: textarea
+    id: example
+    attributes:
+      label: A typical example
+      description: How a model, a route or a component looks in it, and how one is used.
+      render: ts
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Would you like to help?
+      options:
+        - label: I can try writing it
+        - label: I can test it on a real project

@@ -15,6 +15,7 @@ import {
   ObjectLiteralExpression,
   Node,
 } from "ts-morph";
+import { singular } from "../../utils/words.js";
 
 export interface ExtractedValidation {
   name: string;
@@ -82,6 +83,7 @@ export function extractZodSchemas(sourceFile: SourceFile): ExtractedValidation[]
       fields,
       linkedModel: inferLinkedModelFromZod(name),
     });
+    results.push(...nestedSchemas(objArg as ObjectLiteralExpression, name, inferLinkedModelFromZod(name), filePath));
   }
 
   return results;
@@ -96,6 +98,29 @@ export function isZodFile(sourceFile: SourceFile): boolean {
 }
 
 // ─── Internal helpers ──────────────────────────────────────────────
+
+/**
+ * `items: z.array(z.object({ … }))` in orderSchema validates the fields of an
+ * order's items: kept as "orderSchema.items", linked to OrderItem. Without it
+ * every field of a sub-document looked unvalidated.
+ */
+function nestedSchemas(obj: ObjectLiteralExpression, name: string, model: string | null, filePath: string): ExtractedValidation[] {
+  const out: ExtractedValidation[] = [];
+  for (const prop of obj.getProperties()) {
+    if (!Node.isPropertyAssignment(prop)) continue;
+    const inner = prop.getInitializer()?.getDescendantsOfKind(SyntaxKind.CallExpression).concat(Node.isCallExpression(prop.getInitializer()) ? [prop.getInitializer() as any] : [])
+      .filter((c) => c.getExpression().getText() === "z.object" && Node.isObjectLiteralExpression(c.getArguments()[0]))
+      .sort((a, b) => a.getStart() - b.getStart())[0];
+    if (!inner) continue;
+    const key = prop.getName().replace(/^["']|["']$/g, "");
+    const item = singular(key);
+    const linked = model && item ? model + item[0].toUpperCase() + item.slice(1) : null;
+    const body = inner.getArguments()[0] as ObjectLiteralExpression;
+    out.push({ name: `${name}.${key}`, filePath, lineNumber: inner.getStartLineNumber(), framework: "zod", fields: extractZodFields(body), linkedModel: linked });
+    out.push(...nestedSchemas(body, `${name}.${key}`, linked, filePath));
+  }
+  return out;
+}
 
 function extractZodFields(obj: ObjectLiteralExpression): Array<{ name: string; type: string; required: boolean }> {
   const fields: Array<{ name: string; type: string; required: boolean }> = [];
@@ -130,8 +155,10 @@ function parseZodType(text: string): { type: string; required: boolean } {
   let required = true;
   let type = "unknown";
 
-  // Check for .optional() or .nullish()
-  if (trimmed.includes(".optional()") || trimmed.includes(".nullish()")) {
+  // Check for .optional() or .nullish() on the field itself, not on something inside z.object({ … }) or z.array( … )
+  let outer = trimmed;
+  for (let prev = ""; prev !== outer; ) { prev = outer; outer = outer.replace(/\([^()]+\)/g, "()"); }
+  if (/\.(optional|nullish|default)\(\)/.test(outer)) {
     required = false;
   }
 
@@ -187,7 +214,7 @@ function parseZodType(text: string): { type: string; required: boolean } {
   }
 
   // Check for nullable
-  if (trimmed.includes(".nullable()")) {
+  if (outer.includes(".nullable()")) {
     type = `${type} | null`;
   }
 

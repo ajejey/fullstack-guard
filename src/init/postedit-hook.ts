@@ -18,7 +18,7 @@
  * Claude Code passes tool details via stdin: { tool_name, tool_input, ... }.
  */
 
-import Database from "better-sqlite3";
+import { Database } from "../db/sqlite.js";
 import * as path from "path";
 import * as fs from "fs";
 import { isGateEnabled } from "./gates-config.js";
@@ -200,7 +200,7 @@ function main() {
 
   const relPath = path.relative(projectRoot, absPath).split(path.sep).join("/");
 
-  let db: Database.Database;
+  let db: Database;
   try {
     db = new Database(dbPath, { readonly: true });
   } catch {
@@ -330,12 +330,15 @@ function main() {
       "SELECT name, used_fields, api_calls FROM components WHERE file_path = ?"
     ).all(relPath) as any[];
     if (compsInFile.length > 0 && models.length === 0 && routesInFile.length === 0) {
+      const isModel = new Set((db.prepare("SELECT name FROM models").all() as any[]).map((m) => String(m.name).toLowerCase()));
       lines.push(`[fullstack-guard] You edited component file ${relPath}:`);
       for (const c of compsInFile) {
         const used = safeParse<Array<{ model: string; field: string }>>(c.used_fields, []);
         const calls = safeParse<Array<{ url: string; method?: string }>>(c.api_calls, []);
         const fieldsByModel = new Map<string, string[]>();
         for (const f of used) {
+          // `ids.add`, `inv.id`: variables, not models.
+          if (!isModel.has(f.model.toLowerCase())) continue;
           if (!fieldsByModel.has(f.model)) fieldsByModel.set(f.model, []);
           fieldsByModel.get(f.model)!.push(f.field);
         }

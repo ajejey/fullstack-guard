@@ -24,7 +24,12 @@ export interface ContractGap {
  * Recompute contract status for a single model.
  * Compares schema fields against all other layers.
  */
-export function checkContractsForModel(modelName: string, queries: DbQueries): ContractGap[] {
+export function checkContractsForModel(
+  modelName: string,
+  queries: DbQueries,
+  /** Already loaded by checkAllContracts, so 150 models don't read every component 150 times. */
+  loaded?: { routes: ReturnType<DbQueries["getAllRoutes"]>; components: ReturnType<DbQueries["getAllComponents"]> }
+): ContractGap[] {
   const model = queries.getModel(modelName);
   if (!model) return [];
 
@@ -35,8 +40,8 @@ export function checkContractsForModel(modelName: string, queries: DbQueries): C
 
   // Get all related data
   const routes = queries.getRoutesByModel(modelName);
-  const allRoutes = queries.getAllRoutes();
-  const components = queries.getAllComponents();
+  const allRoutes = loaded?.routes ?? queries.getAllRoutes();
+  const components = loaded?.components ?? queries.getAllComponents();
 
   // Also find routes linked by path convention (e.g., /api/orders -> Order)
   // A whole path segment must name the model: "/api/email/unsubscribe-user" is not User's.
@@ -120,6 +125,8 @@ export function checkContractsForModel(modelName: string, queries: DbQueries): C
     }
   }
 
+  const hasValidation = validatedBodyFields.size > 0 || hasLinkedValidation(modelName, queries);
+
   // Get components that use this model's fields
   const modelFieldNames = model.fields.map((f) => f.name);
 
@@ -148,8 +155,10 @@ export function checkContractsForModel(modelName: string, queries: DbQueries): C
     // Build gap description
     const missing: string[] = [];
     const uncertain: string[] = [];
-    if (!inValidation && !isAuto && !isSecret) missing.push("validation");
-    if (!inTypeInterface) missing.push("TypeScript type");
+    // A layer the model doesn't have at all is one fact about the model
+    // (missingLayers), not a gap in each of its fields.
+    if (hasValidation && !inValidation && !isAuto && !isSecret) missing.push("validation");
+    if (linkedTypes.length > 0 && !inTypeInterface && !isAuto) missing.push("TypeScript type");
     if (isSecret) {
       // Never expected in a response or a request body.
     } else if (!getRouteSpread && getFieldNames.size > 0 && !getFieldNames.has(field.name)) {
@@ -210,35 +219,30 @@ export function checkAllContracts(queries: DbQueries): ContractGap[] {
   const allGaps: ContractGap[] = [];
   const models = queries.getAllModels();
 
-  for (const model of models) {
-    const gaps = checkContractsForModel(model.name, queries);
-    allGaps.push(...gaps);
-  }
+  const loaded = { routes: queries.getAllRoutes(), components: queries.getAllComponents() };
+  queries.transaction(() => {
+    for (const model of models) allGaps.push(...checkContractsForModel(model.name, queries, loaded));
+  });
 
   return allGaps;
 }
 
 // ─── Internal helpers ──────────────────────────────────────────────
 
+function hasLinkedValidation(modelName: string, queries: DbQueries): boolean {
+  return queries.getValidationsByModel(modelName).length > 0;
+}
+
+/** Layers a model has nothing in: said once per model instead of once per field. */
+export function missingLayers(modelName: string, queries: DbQueries): string[] {
+  const out: string[] = [];
+  if (!hasLinkedValidation(modelName, queries)) out.push("a validation schema");
+  if (queries.getTypesByModel(modelName).length === 0) out.push("a TypeScript type");
+  return out;
+}
+
 function checkFieldInValidations(fieldName: string, modelName: string, queries: DbQueries): boolean {
-  // Check if the field exists in any Zod validation linked to this model
-  // For now we use the raw SQL approach via getAllModels pattern
-  // This is a simplification — ideally we'd query validations table directly
-  try {
-    const db = (queries as any).db;
-    const rows = db.prepare(
-      "SELECT fields FROM validations WHERE linked_model = ?"
-    ).all(modelName) as any[];
-
-    for (const row of rows) {
-      const fields = JSON.parse(row.fields) as Array<{ name: string }>;
-      if (fields.some((f) => f.name === fieldName)) return true;
-    }
-  } catch {
-    // If we can't access db directly, return false
-  }
-
-  return false;
+  return queries.getValidationsByModel(modelName).some((v) => v.fields.some((f) => f.name === fieldName));
 }
 
 function findComponentsUsingField(

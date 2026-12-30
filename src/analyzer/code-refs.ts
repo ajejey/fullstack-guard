@@ -14,11 +14,7 @@
  */
 
 import * as fs from "fs";
-import * as path from "path";
-
-const SOURCE_DIRS = ["app", "lib", "src", "components", "contexts", "hooks", "pages", "server", "utils"];
-const SKIP_DIRS = new Set(["node_modules", ".next", "dist", "build", "out", "coverage", "__tests__", "__mocks__"]);
-const SOURCE_EXT = /\.(ts|tsx|js|jsx|mts|cts)$/;
+import { walkSource } from "../utils/source-dirs.js";
 
 /** Field names too common for a text scan to mean anything. */
 const TOO_COMMON = new Set(["id", "_id", "name", "type", "status", "value", "data", "title", "label", "key", "url", "date", "price", "quantity", "notes", "description"]);
@@ -28,40 +24,18 @@ interface SourceFile {
   text: string;
 }
 
+const CACHE_MS = 5000;
 let cache: { root: string; at: number; files: SourceFile[] } | null = null;
 
-/** Every source file under the usual source dirs, cached for a few seconds. */
+/** Every source file with its text, kept for a few seconds so one answer reads the disk once. */
 export function projectSources(projectRoot: string): SourceFile[] {
-  if (cache && cache.root === projectRoot && Date.now() - cache.at < 5000) return cache.files;
+  if (cache && cache.root === projectRoot && Date.now() - cache.at < CACHE_MS) return cache.files;
   const files: SourceFile[] = [];
-  const walk = (dir: string) => {
-    let entries: fs.Dirent[];
-    try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const e of entries) {
-      if (e.name.startsWith(".")) continue;
-      const full = path.join(dir, e.name);
-      if (e.isDirectory()) {
-        if (!SKIP_DIRS.has(e.name)) walk(full);
-      } else if (SOURCE_EXT.test(e.name) && !/\.(test|spec|stories)\./.test(e.name)) {
-        try {
-          const stat = fs.statSync(full);
-          if (stat.size > 1_000_000) continue; // generated bundles, not source
-          files.push({ rel: path.relative(projectRoot, full).split(path.sep).join("/"), text: fs.readFileSync(full, "utf-8") });
-        } catch {
-          // unreadable: skip
-        }
-      }
-    }
-  };
-  for (const d of SOURCE_DIRS) {
-    const full = path.join(projectRoot, d);
-    if (fs.existsSync(full)) walk(full);
+  for (const f of walkSource(projectRoot).files) {
+    try { files.push({ rel: f.rel, text: fs.readFileSync(f.abs, "utf-8") }); } catch { /* unreadable: skip */ }
   }
   cache = { root: projectRoot, at: Date.now(), files };
+  setTimeout(() => { cache = null; }, CACHE_MS).unref(); // tens of MB: not held between questions
   return files;
 }
 

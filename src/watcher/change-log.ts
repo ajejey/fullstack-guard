@@ -4,7 +4,7 @@
  * Enriches change log entries by diffing before/after extraction state.
  * Produces human-readable summaries like:
  *   "Order: added field estimatedDelivery (Date)"
- *   "GET /api/orders: added bakerEmail to output fields"
+ *   "GET /api/orders: added customerEmail to output fields"
  *   "OrderCard: new component with 6 props"
  */
 

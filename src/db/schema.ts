@@ -6,37 +6,65 @@
  * relationships, contract gaps, change log, and session state.
  */
 
-import Database from "better-sqlite3";
+import { Database } from "./sqlite.js";
 import * as path from "path";
 import * as fs from "fs";
 
 export interface DbConfig {
   /** Project root directory */
   projectRoot: string;
-  /** Path to the .fullstack-guard directory (default: projectRoot/.fullstack-guard) */
+  /** Where the index is kept. Default: $FSG_DATA_DIR, else .fullstack-guard in the project. */
   dataDir?: string;
 }
 
-export function initDatabase(config: DbConfig): Database.Database {
-  const dataDir = config.dataDir || path.join(config.projectRoot, ".fullstack-guard");
+export function initDatabase(config: DbConfig): Database {
+  const dataDir = config.dataDir || process.env.FSG_DATA_DIR || path.join(config.projectRoot, ".fullstack-guard");
 
   // Create data directory if it doesn't exist
   if (!fs.existsSync(dataDir)) {
     fs.mkdirSync(dataDir, { recursive: true });
   }
 
+  // Sessions that start at the same moment all try to create it. busy_timeout
+  // doesn't cover the switch to WAL, so the losers try again.
   const dbPath = path.join(dataDir, "data.db");
-  const db = new Database(dbPath);
+  for (const giveUp = Date.now() + 10_000; ; ) {
+    let db: Database | undefined;
+    try {
+      db = new Database(dbPath);
+      return prepare(db);
+    } catch (err: any) {
+      try { db?.close(); } catch { /* it never opened */ }
+      if (!/locked|busy/i.test(String(err?.message)) || Date.now() > giveUp) throw err;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20 + Math.random() * 80);
+    }
+  }
+}
 
+function prepare(db: Database): Database {
   // Enable WAL mode for better concurrent read/write performance
   db.pragma("journal_mode = WAL");
   db.pragma("foreign_keys = ON");
 
-  // Create all tables
-  db.exec(SCHEMA_SQL);
+  // The index is only a copy of what the source says, so when its layout or the
+  // way it is extracted changes, it is thrown away and read again. The change log
+  // and the sessions are history, and stay.
+  db.transaction(() => {
+    const version = db.pragma("user_version");
+    if (version !== INDEX_VERSION) {
+      for (const table of DERIVED_TABLES) db.exec(`DROP TABLE IF EXISTS ${table}`);
+      db.pragma(`user_version = ${INDEX_VERSION}`);
+    }
+    db.exec(SCHEMA_SQL);
+  });
 
   return db;
 }
+
+/** Raise this whenever a table below or an extractor changes what it stores. */
+export const INDEX_VERSION = 2;
+
+const DERIVED_TABLES = ["models", "validations", "routes", "components", "types", "relationships", "contract_status", "file_index", "claims"];
 
 const SCHEMA_SQL = `
   -- ─── Models (Mongoose schemas, Prisma models, etc.) ──────────────
@@ -85,7 +113,7 @@ const SCHEMA_SQL = `
   CREATE TABLE IF NOT EXISTS components (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
-    file_path TEXT NOT NULL UNIQUE,
+    file_path TEXT NOT NULL,
     line_number INTEGER,
     framework TEXT NOT NULL DEFAULT 'react',      -- 'react', 'vue', 'svelte'
     props TEXT NOT NULL DEFAULT '[]',             -- JSON: prop names and types
@@ -94,7 +122,8 @@ const SCHEMA_SQL = `
     state_variables TEXT NOT NULL DEFAULT '[]',   -- JSON: useState/state declarations
     api_calls TEXT NOT NULL DEFAULT '[]',         -- JSON: fetch/axios calls found
     event_handlers TEXT NOT NULL DEFAULT '[]',    -- JSON: onClick, onSubmit, etc.
-    extracted_at TEXT NOT NULL
+    extracted_at TEXT NOT NULL,
+    UNIQUE(name, file_path)
   );
 
   -- ─── TypeScript Interfaces and Type Aliases ──────────────────────
@@ -173,12 +202,25 @@ const SCHEMA_SQL = `
     content_hash TEXT NOT NULL,
     indexed_at TEXT NOT NULL,
     entity_count INTEGER NOT NULL DEFAULT 0,
-    status TEXT NOT NULL DEFAULT 'ok'             -- 'ok' | 'extraction_failed'
+    status TEXT NOT NULL DEFAULT 'ok',            -- 'ok' | 'extraction_failed'
+    mtime_ms REAL,                                -- with size: unchanged files are never read again
+    size INTEGER,
+    deps TEXT                                     -- JSON: files whose types this one's props came from
+  );
+
+  -- ─── Claims (one process indexes, the other sessions' servers wait) ──
+  CREATE TABLE IF NOT EXISTS claims (
+    key TEXT PRIMARY KEY,                         -- a file path, or '*' for a catch-up run
+    value TEXT NOT NULL,                          -- the content hash being indexed
+    pid INTEGER NOT NULL,
+    at INTEGER NOT NULL
   );
 
   -- ─── Indexes for fast lookups ────────────────────────────────────
   CREATE INDEX IF NOT EXISTS idx_change_log_session ON change_log(session_id);
   CREATE INDEX IF NOT EXISTS idx_change_log_timestamp ON change_log(timestamp);
+  CREATE INDEX IF NOT EXISTS idx_change_log_file ON change_log(file_path);
+  CREATE INDEX IF NOT EXISTS idx_components_file ON components(file_path);
   CREATE INDEX IF NOT EXISTS idx_contract_status_model ON contract_status(model_name);
   CREATE INDEX IF NOT EXISTS idx_contract_status_gap ON contract_status(has_gap) WHERE has_gap = 1;
   CREATE INDEX IF NOT EXISTS idx_routes_model ON routes(linked_model);

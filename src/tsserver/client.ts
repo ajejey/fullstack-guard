@@ -6,6 +6,7 @@
  */
 
 import { spawn, ChildProcess } from "child_process";
+import { createRequire } from "module";
 import * as path from "path";
 import * as fs from "fs";
 
@@ -120,13 +121,13 @@ export class TsServerClient {
    * tsserver holds a second full copy of the project's type graph (about 2.5 GB
    * on a 1,400 file Next.js app), and most sessions never call a type tool. So
    * it starts on first use and is stopped after this much idle time; the next
-   * call starts it again. FSG_TSSERVER_IDLE_MIN overrides the 10 minutes, 0 keeps
+   * call starts it again. FSG_TSSERVER_IDLE_MIN overrides the 5 minutes, 0 keeps
    * it running for the whole session.
    */
   static readonly IDLE_MS = (() => {
     const raw = process.env.FSG_TSSERVER_IDLE_MIN;
-    const minutes = raw === undefined || raw.trim() === "" ? 10 : Number(raw);
-    return Number.isFinite(minutes) && minutes >= 0 ? minutes * 60_000 : 10 * 60_000;
+    const minutes = raw === undefined || raw.trim() === "" ? 5 : Number(raw);
+    return Number.isFinite(minutes) && minutes >= 0 ? minutes * 60_000 : 5 * 60_000;
   })();
   /** Whether tsserver has ever been spawned: the first start is lazy, not a crash restart. */
   private everStarted = false;
@@ -137,24 +138,11 @@ export class TsServerClient {
   constructor(projectRoot: string) {
     this.projectRoot = projectRoot;
 
-    // Find tsserver — check project-local first, then global.
-    // On Windows, .bin contains .cmd wrappers, not direct executables.
-    // Instead of running the .bin wrapper, run the JS file directly via node
-    // for cross-platform reliability.
-    const localTsserverJs = path.join(
-      projectRoot, "node_modules", "typescript", "lib", "tsserver.js"
-    );
-    if (fs.existsSync(localTsserverJs)) {
-      this.tsserverPath = localTsserverJs;
-    } else {
-      // Fall back — try .bin (works on macOS/Linux)
-      const localBin = path.join(projectRoot, "node_modules", ".bin", "tsserver");
-      if (fs.existsSync(localBin)) {
-        this.tsserverPath = localBin;
-      } else {
-        this.tsserverPath = "tsserver";
-      }
-    }
+    // The project's own TypeScript answers with the project's own rules. Without
+    // one (a JavaScript project, dependencies not installed, or a TypeScript that
+    // ships no tsserver.js) use the copy this package depends on.
+    const own = path.join(projectRoot, "node_modules", "typescript", "lib", "tsserver.js");
+    this.tsserverPath = fs.existsSync(own) ? own : createRequire(import.meta.url).resolve("typescript/lib/tsserver.js");
   }
 
   async start(): Promise<void> {
@@ -853,13 +841,12 @@ export class TsServerClient {
    */
   async notifyFileChanged(filePath: string): Promise<void> {
     const absPath = this.resolvePath(filePath);
-    if (this.openFiles.has(absPath)) {
-      // Close and reopen to force reload
-      await this.sendCommand("close", { file: absPath });
-      this.openFiles.delete(absPath);
-      this.openFileMtimes.delete(absPath);
-      await this.ensureFileOpen(absPath);
-    }
+    // Never starts tsserver, and doesn't count as use: saving files must not keep
+    // 2.5 GB of language server alive that nobody is asking anything.
+    if (!this.process || !this.openFiles.has(absPath) || !fs.existsSync(absPath)) return;
+    const mtime = this.diskMtime(absPath);
+    await this.rawSend("reload", { file: absPath, tmpfile: absPath });
+    this.openFileMtimes.set(absPath, mtime);
   }
 
   /**

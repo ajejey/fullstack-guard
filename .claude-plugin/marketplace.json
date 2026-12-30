@@ -1,0 +1,12 @@
+{
+  "name": "fullstack-guard",
+  "description": "fullstack-guard for Claude Code",
+  "owner": { "name": "Ajey" },
+  "plugins": [
+    {
+      "name": "fullstack-guard",
+      "source": "./plugin",
+      "description": "Shows Claude how your TypeScript app fits together, from component to route to database model, and what a change will break."
+    }
+  ]
+}

@@ -14,23 +14,23 @@
  * only regressions do. This is the standard "ratchet" pattern.
  *
  * Usage:
- *   node dist/cli/check-contracts.js                  → check; exit 1 if new gaps
- *   node dist/cli/check-contracts.js --update-baseline → snapshot current gaps as accepted
+ *   fullstack-guard check                    → check; exit 1 if new gaps
+ *   fullstack-guard check --update-baseline  → record the current gaps as accepted
  *
  * Project root: $PROJECT_ROOT, else walk up from cwd to the nearest tsconfig/package.json.
  *
  * Failure policy: FAIL OPEN. If the gate itself crashes, the push is ALLOWED
- * (exit 0) with a loud warning — a buggy gate must never wedge every push for a
- * solo dev. Flip ENFORCE_STRICT=1 to fail closed instead.
+ * (exit 0) with a loud warning — a buggy gate must never wedge every push. Flip ENFORCE_STRICT=1 to fail closed instead.
  */
 
-import * as path from "path";
 import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
 
-import { MorphProject } from "../morph/project.js";
 import { initDatabase } from "../db/schema.js";
 import { DbQueries } from "../db/queries.js";
-import { indexAllFiles } from "../morph/indexer.js";
+import { indexFiles } from "../engine/index-files.js";
+import { walkSource } from "../utils/source-dirs.js";
 import { checkAllContracts, type ContractGap } from "../analyzer/contract-checker.js";
 import { isGateEnabled } from "../init/gates-config.js";
 
@@ -88,40 +88,17 @@ function rmrf(p: string): void {
 }
 
 async function computeCurrentGaps(projectRoot: string): Promise<ContractGap[]> {
-  // Isolated throwaway index dir — keeps the live MCP data.db untouched.
-  const tmpDir = path.join(projectRoot, ".fullstack-guard", "precheck");
-  rmrf(tmpDir);
-
-  process.stderr.write("[fullstack-guard] Checking data contracts (re-indexing project, ~45s)…\n");
-
-  const db = initDatabase({ projectRoot, dataDir: tmpDir });
+  // A throwaway index in the temp folder: the running server's data.db is not touched.
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "fullstack-guard-check-"));
+  process.stderr.write("[fullstack-guard] Checking data contracts (reading the project)…\n");
+  const db = initDatabase({ projectRoot, dataDir });
   try {
     const queries = new DbQueries(db);
-    const morph = new MorphProject(projectRoot);
-
-    // Bulk-add source files in ONE fast-glob pass (no chokidar, no per-file
-    // O(n^2) dedup). tsserver isn't needed — the contract check only reads the
-    // ts-morph structural index. Globs need forward slashes on Windows.
-    const root = projectRoot.replace(/\\/g, "/");
-    morph.getRawProject().addSourceFilesAtPaths([
-      `${root}/**/*.{ts,tsx,js,jsx,mts,cts}`,
-      `!${root}/**/node_modules/**`,
-      `!${root}/**/.next/**`,
-      `!${root}/**/dist/**`,
-      `!${root}/**/build/**`,
-      `!${root}/**/out/**`,
-      `!${root}/**/coverage/**`,
-      `!${root}/**/.fullstack-guard/**`,
-      `!${root}/**/*.test.*`,
-      `!${root}/**/*.spec.*`,
-      `!${root}/**/*.stories.*`,
-    ]);
-
-    indexAllFiles(morph, queries, projectRoot);
+    await indexFiles(projectRoot, queries, walkSource(projectRoot).files.map((f) => f.rel));
     return checkAllContracts(queries);
   } finally {
     try { db.close(); } catch { /* ignore */ }
-    rmrf(tmpDir);
+    rmrf(dataDir);
   }
 }
 
@@ -160,7 +137,7 @@ async function main() {
     console.error(
       `[fullstack-guard] No contract baseline found (${current.length} existing gaps).\n` +
       `  Push ALLOWED this time. To activate the gate, record the baseline:\n` +
-      `    node "${path.join(import.meta.dirname ?? __dirname, "check-contracts.js")}" --update-baseline\n` +
+      `    npx fullstack-guard check --update-baseline\n` +
       `  After that, only newly introduced gaps will block a push.`
     );
     process.exit(0);
@@ -203,7 +180,7 @@ async function main() {
     `\nA field now exists in one layer but is missing from another — this is exactly\n` +
     `how data silently breaks in production. Either fix the gaps, or if intentional,\n` +
     `accept them into the baseline:\n` +
-    `    node "<fullstack-guard>/dist/cli/check-contracts.js" --update-baseline\n` +
+    `    npx fullstack-guard check --update-baseline\n` +
     `Emergency bypass (discouraged): git push --no-verify\n` +
     `Turn the gate off entirely: FSG_GATES_OFF=1 or FSG_PRE_PUSH_OFF=1, ` +
     `or .fullstack-guard/gates.json {"prePushGate": false}.\n`

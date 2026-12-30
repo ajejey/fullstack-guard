@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "fullstack-guard": {
+      "command": "npx",
+      "args": ["-y", "github:ajejey/fullstack-guard"],
+      "env": {
+        "PROJECT_ROOT": "${CLAUDE_PROJECT_DIR}",
+        "FSG_PLUGIN_DATA": "${CLAUDE_PLUGIN_DATA}"
+      }
+    }
+  }
+}

@@ -22,6 +22,7 @@ import {
   Project,
   TypeNode,
 } from "ts-morph";
+import { singular } from "../../utils/words.js";
 import type { ComponentProp } from "../../db/queries.js";
 import { componentWrapperPropsType, propTypeText, resolveDeclaredProps } from "../props-resolver.js";
 import type { DeclaredProp } from "../props-resolver.js";
@@ -322,22 +323,64 @@ function extractUsedFields(body: Node): Array<{ model: string; field: string }> 
   for (const access of body.getDescendantsOfKind(SyntaxKind.PropertyAccessExpression)) {
     const target = access.getExpression();
     if (!Node.isIdentifier(target)) continue;
-    const obj = target.getText();
     const field = access.getName();
+    // `orders.map((o) => o.status)`: what is read is an Order's status, whatever the variable is called.
+    const listed = loopItemName(target);
+    const obj = listed ?? target.getText();
 
     // Skip non-model patterns
     if (isNonModelAccess(obj, field)) continue;
 
-    const key = `${obj}.${field}`;
+    // Capitalize the object name as a model guess
+    const model = obj[0].toUpperCase() + obj.slice(1);
+    const key = `${model}.${field}`;
     if (!seen.has(key)) {
       seen.add(key);
-      // Capitalize the object name as a model guess
-      const model = obj[0].toUpperCase() + obj.slice(1);
       fields.push({ model, field });
     }
   }
 
   return fields;
+}
+
+const OVER_ITEMS = new Set(["map", "forEach", "filter", "find", "some", "every", "flatMap", "findIndex", "sort"]);
+
+/**
+ * For a loop variable, a name for what the list holds: `orders.map((o) => …)`
+ * gives "order", `order.items.forEach((item) => …)` gives "orderItem". Loop
+ * variables used to be skipped, so a table's row component looked as if it
+ * used no fields at all.
+ */
+function loopItemName(variable: Node): string | undefined {
+  const name = variable.getText();
+  let list: Node | undefined;
+  for (let n: Node | undefined = variable.getParent(); n; n = n.getParent()) {
+    if (Node.isArrowFunction(n) || Node.isFunctionExpression(n)) {
+      if (!n.getParameters().some((p) => p.getName() === name)) continue;
+      const call = n.getParent();
+      const callee = Node.isCallExpression(call) ? call.getExpression() : undefined;
+      if (callee && Node.isPropertyAccessExpression(callee) && OVER_ITEMS.has(callee.getName())) list = callee.getExpression();
+      break;
+    }
+    if (Node.isForOfStatement(n)) {
+      const init = n.getInitializer();
+      if (Node.isVariableDeclarationList(init) && init.getDeclarations().some((d) => d.getName() === name)) { list = n.getExpression(); break; }
+    }
+  }
+  // (orders ?? []).filter(…).map(…): back to the list itself
+  for (let i = 0; list && i < 8; i++) {
+    if (Node.isParenthesizedExpression(list) || Node.isNonNullExpression(list) || Node.isAsExpression(list)) list = list.getExpression();
+    else if (Node.isBinaryExpression(list)) list = list.getLeft();
+    else if (Node.isCallExpression(list)) { const c: Node = list.getExpression(); list = Node.isPropertyAccessExpression(c) ? c.getExpression() : undefined; }
+    else break;
+  }
+  if (!list) return undefined;
+  if (Node.isIdentifier(list)) return singular(list.getText());
+  if (!Node.isPropertyAccessExpression(list)) return undefined;
+  const item = singular(list.getName());
+  const of = list.getExpression();
+  if (!Node.isIdentifier(of) || ["props", "data", "state", "this"].includes(of.getText())) return item;
+  return (loopItemName(of) ?? singular(of.getText())) + item[0].toUpperCase() + item.slice(1);
 }
 
 /**
