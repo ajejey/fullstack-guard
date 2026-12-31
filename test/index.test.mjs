@@ -15,6 +15,18 @@ test('reads only what changed since last time', async (t) => {
   assert.deepEqual(findStale(root, queries).stale, ['lib/totals.ts']);
 });
 
+test('indexes Next.js Pages Router API routes', async (t) => {
+  const { queries } = await indexed(t, shop(t));
+  const routes = queries.getAllRoutes().filter((route) => route.filePath.includes('pages/api/orders/[id].ts'));
+  assert.deepEqual(routes.map((route) => [route.method, route.path]), [
+    ['GET', '/orders/:id'],
+    ['POST', '/orders/:id'],
+  ]);
+  const post = routes.find((route) => route.method === 'POST');
+  assert.ok(post.inputFields.some((field) => field.name === 'giftNote' && field.source === 'body'));
+  assert.equal(post.linkedModel, 'Order');
+});
+
 test('a new version of the index layout is rebuilt; the change log stays', async (t) => {
   const root = shop(t);
   const { initDatabase, INDEX_VERSION } = await load('db/schema.js');

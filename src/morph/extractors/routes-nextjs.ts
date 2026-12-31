@@ -122,6 +122,43 @@ export function extractNextjsRoutes(sourceFile: SourceFile): ExtractedNextRoute[
     });
   }
 
+  // Pages Router routes use one default-exported handler. Split the handler
+  // into one route per method when it branches on req.method.
+  if (isPagesApiRouteFile(sourceFile)) {
+    const handler = findPagesApiHandler(sourceFile);
+    if (handler) {
+      const body = handler.body;
+      const text = body.getText();
+      const methods = new Set<string>();
+      for (const match of text.matchAll(/(?:req|request)\.method\s*={2,3}\s*["'](GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)["']/gi)) {
+        methods.add(match[1].toUpperCase());
+      }
+      for (const match of text.matchAll(/case\s*["'](GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)["']\s*:/gi)) {
+        methods.add(match[1].toUpperCase());
+      }
+      // A handler without a visible branch is still useful to index. ANY is
+      // explicit about the fact that the method could not be inferred.
+      if (methods.size === 0) methods.add("ANY");
+      const inputFields = extractPagesInputFields(body);
+      const outputFields = extractNextOutputFields(body);
+      const linkedModel = inferModelFromBody(body);
+      for (const method of methods) {
+        routes.push({
+          method,
+          path: apiPath,
+          filePath,
+          lineNumber: handler.lineNumber,
+          framework: "nextjs",
+          handlerName: handler.name,
+          inputFields,
+          outputFields,
+          middleware: [],
+          linkedModel,
+        });
+      }
+    }
+  }
+
   return routes;
 }
 
@@ -132,10 +169,11 @@ export function isNextjsRouteFile(sourceFile: SourceFile): boolean {
   const filePath = sourceFile.getFilePath();
   const fileName = path.basename(filePath);
 
-  // Must be named route.ts/route.js and under app/api/
-  return (fileName === "route.ts" || fileName === "route.js" ||
-          fileName === "route.tsx" || fileName === "route.jsx") &&
-    pathContains(filePath, "/api/");
+  // App Router files are named route.*. Pages Router files can use any
+  // supported source filename under pages/api/.
+  const appRoute = (fileName === "route.ts" || fileName === "route.js" ||
+    fileName === "route.tsx" || fileName === "route.jsx") && pathContains(filePath, "/api/");
+  return appRoute || isPagesApiRouteFile(sourceFile);
 }
 
 // ─── Internal helpers ──────────────────────────────────────────────
@@ -148,7 +186,18 @@ function inferApiPath(filePath: string): string | null {
   // Normalize to forward slashes for consistent matching on all platforms
   const normalized = normalizePath(filePath);
   const appIndex = normalized.indexOf("/app/");
-  if (appIndex === -1) return null;
+  if (appIndex === -1) {
+    const pagesIndex = normalized.indexOf("/pages/api/");
+    if (pagesIndex === -1) return null;
+    let routePath = normalized.slice(pagesIndex + "/pages/api".length);
+    routePath = routePath.replace(/\.(?:tsx?|jsx?)$/, "");
+    if (routePath.endsWith("/index")) routePath = routePath.slice(0, -"/index".length);
+    routePath = routePath
+      .replace(/\[\.\.\.(\w+)\]/g, ":$1*")
+      .replace(/\[\[(\.\.\.)?(\w+)\]\]/g, (_all, dots, name) => dots ? `:${name}*?` : `:${name}?`)
+      .replace(/\[(\w+)\]/g, ":$1");
+    return routePath || "/";
+  }
 
   let routePath = normalized.slice(appIndex + "/app".length);
 
@@ -161,6 +210,57 @@ function inferApiPath(filePath: string): string | null {
     .replace(/\[(\w+)\]/g, ":$1");          // dynamic segment
 
   return routePath || "/";
+}
+
+function isPagesApiRouteFile(sourceFile: SourceFile): boolean {
+  return pathContains(sourceFile.getFilePath(), "/pages/api/") &&
+    /\.(?:tsx?|jsx?)$/i.test(path.basename(sourceFile.getFilePath()));
+}
+
+function findPagesApiHandler(sourceFile: SourceFile): { body: Node; name: string | null; lineNumber: number } | null {
+  for (const fn of sourceFile.getFunctions()) {
+    if (fn.isDefaultExport()) {
+      const body = fn.getBody();
+      if (body) return { body, name: fn.getName() ?? null, lineNumber: fn.getStartLineNumber() };
+    }
+  }
+  const defaultMatch = sourceFile.getFullText().match(/export\s+default\s+(\w+)/);
+  if (!defaultMatch) return null;
+  const variable = sourceFile.getVariableDeclaration(defaultMatch[1]);
+  if (!variable) return null;
+  const initializer = variable.getInitializer();
+  if (!initializer || !(Node.isArrowFunction(initializer) || Node.isFunctionExpression(initializer))) return null;
+  return { body: initializer.getBody(), name: defaultMatch[1], lineNumber: variable.getStartLineNumber() };
+}
+
+function extractPagesInputFields(body: Node): RouteField[] {
+  const fields = extractExpressLikeInputFields(body);
+  return fields;
+}
+
+function extractExpressLikeInputFields(body: Node): RouteField[] {
+  const fields: RouteField[] = [];
+  const seen = new Set<string>();
+  const text = body.getText();
+  for (const match of text.matchAll(/(?:req|request)\.(body|query|cookies|headers)\.(\w+)/g)) {
+    const source = match[1] === "body" ? "body" : match[1];
+    const name = match[2];
+    if (!seen.has(`${source}.${name}`)) {
+      seen.add(`${source}.${name}`);
+      fields.push({ name, source });
+    }
+  }
+  for (const match of text.matchAll(/(?:const|let|var)\s*\{([^}]+)\}\s*=\s*(?:req|request)\.(body|query)/g)) {
+    for (const part of match[1].split(",")) {
+      const name = part.trim().split(":")[0].split("=")[0].trim();
+      const source = match[2];
+      if (name && !seen.has(`${source}.${name}`)) {
+        seen.add(`${source}.${name}`);
+        fields.push({ name, source });
+      }
+    }
+  }
+  return fields;
 }
 
 function extractNextInputFields(body: Node): RouteField[] {
