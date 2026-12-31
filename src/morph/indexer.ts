@@ -12,6 +12,7 @@ import { normalizePath } from "../utils/paths.js";
 import { takeConsulted } from "./props-resolver.js";
 import { hashSource } from "./hash.js";
 
+import { extractPrismaModels } from "./extractors/prisma.js";
 import { extractMongooseModels, isMongooseFile } from "./extractors/mongoose.js";
 import { extractTypes } from "./extractors/types.js";
 import { extractZodSchemas, isZodFile } from "./extractors/zod.js";
@@ -39,6 +40,18 @@ function safeExtract<T>(label: string, filePath: string, fn: () => T[]): { items
     process.stderr.write(`fullstack-guard: extractor "${label}" failed on ${filePath} — ${err?.message || err}\n`);
     return { items: [], ok: false };
   }
+}
+
+/** Index Prisma syntax without sending a non-TypeScript file through ts-morph. */
+export function indexPrismaFile(text: string, relPath: string, queries: DbQueries, stamp: FileStamp): void {
+  const extracted = safeExtract("prisma", relPath, () => extractPrismaModels(text));
+  queries.transaction(() => {
+    if (extracted.ok) {
+      queries.deleteModelsByFile(relPath);
+      for (const model of extracted.items) queries.upsertModel({ ...model, filePath: relPath, framework: "prisma" });
+    }
+    queries.recordFileIndex(relPath, stamp.hash, extracted.items.length, extracted.ok ? "ok" : "extraction_failed", stamp);
+  });
 }
 
 export interface IndexResult {

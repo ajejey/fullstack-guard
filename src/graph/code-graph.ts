@@ -121,6 +121,7 @@ export class CodeGraph {
     let changed = false;
     let work = 0;
     for (const { rel, abs, mtimeMs, size } of files) {
+      if (!SOURCE_EXT.test(rel)) continue;
       seen.add(rel);
       const known = this.files.get(rel);
       if (known && known.mtimeMs === mtimeMs && known.size === size) continue;

@@ -13,7 +13,7 @@ import * as path from "path";
 const SOURCE_DIRS = [
   "src", "app", "pages", "lib", "libs", "components", "contexts", "context", "providers",
   "hooks", "utils", "helpers", "types", "models", "schemas", "db", "database",
-  "routes", "api", "server", "backend", "client", "frontend", "web",
+  "routes", "api", "server", "backend", "client", "frontend", "web", "prisma",
   "controllers", "services", "middleware", "middlewares", "actions", "store", "stores",
   "features", "modules", "core", "common", "shared", "config",
   "packages", "apps",
@@ -31,6 +31,7 @@ export const SKIP_DIRS = new Set([
 export const ASSET_DIRS = new Set(["public", "static", "assets"]);
 
 export const SOURCE_EXT = /\.(ts|tsx|js|jsx|mts|cts|mjs|cjs)$/;
+const INDEX_EXT = /\.(ts|tsx|js|jsx|mts|cts|mjs|cjs|prisma)$/;
 /** `tests/` counts at the top of a project or package only: `app/api/push/test/route.ts` is a real route. */
 export const TEST_FILE = /\.(test|spec)\.[cm]?[jt]sx?$|(^|\/)(__tests__|__mocks__|e2e)\/|^((packages|apps)\/[^/]+\/)?(src\/)?tests?\//;
 export const STORY_FILE = /\.(stories|story)\.[cm]?[jt]sx?$/;
@@ -42,7 +43,8 @@ export function sourceDirs(projectRoot: string): string[] {
     .filter((p) => {
       try { return fs.statSync(p).isDirectory(); } catch { return false; }
     });
-  return found.length > 0 ? found : [projectRoot];
+  // A Prisma folder alone must not remove the previous root-walk fallback.
+  return found.some((dir) => path.basename(dir) !== "prisma") ? found : [projectRoot];
 }
 
 /**
@@ -53,7 +55,7 @@ export function rootSourceFiles(projectRoot: string): string[] {
   let entries: fs.Dirent[];
   try { entries = fs.readdirSync(projectRoot, { withFileTypes: true }); } catch { return []; }
   return entries
-    .filter((e) => e.isFile() && SOURCE_EXT.test(e.name) && !e.name.startsWith(".") && !/\.config\.|\.setup\.|\.d\.ts$|^next-env/.test(e.name))
+    .filter((e) => e.isFile() && INDEX_EXT.test(e.name) && !e.name.startsWith(".") && !/\.config\.|\.setup\.|\.d\.ts$|^next-env/.test(e.name))
     .map((e) => path.join(projectRoot, e.name));
 }
 
@@ -69,7 +71,7 @@ export interface SourceFileInfo {
 
 /** Source by its path alone: not a test, a story or a type declaration file. */
 export function isSourcePath(rel: string): boolean {
-  return SOURCE_EXT.test(rel) && !rel.endsWith(".d.ts") && !TEST_FILE.test(rel) && !STORY_FILE.test(rel);
+  return INDEX_EXT.test(rel) && !rel.endsWith(".d.ts") && !TEST_FILE.test(rel) && !STORY_FILE.test(rel);
 }
 
 /** Whether a folder is one the walk never enters. `beside` says if a package.json sits next to it. */
@@ -88,7 +90,7 @@ export function walkSource(projectRoot: string): { files: SourceFileInfo[]; test
     for (const e of entries) {
       const abs = path.join(dir, e.name);
       if (e.isDirectory()) { if (!isSkippedDir(e.name, beside)) walk(abs, depth + 1); }
-      else if (e.isFile() && !e.name.startsWith(".") && SOURCE_EXT.test(e.name)) found.add(abs);
+      else if (e.isFile() && !e.name.startsWith(".") && INDEX_EXT.test(e.name)) found.add(abs);
     }
   };
   for (const d of sourceDirs(projectRoot)) walk(d, 0);
@@ -99,7 +101,10 @@ export function walkSource(projectRoot: string): { files: SourceFileInfo[]; test
   const tests: string[] = [];
   for (const abs of found) {
     const rel = path.relative(projectRoot, abs).split(path.sep).join("/");
-    if (TEST_FILE.test(rel) || !source.has(abs)) { tests.push(abs); continue; }
+    if (TEST_FILE.test(rel) || !source.has(abs)) {
+      if (SOURCE_EXT.test(rel)) tests.push(abs);
+      continue;
+    }
     if (!isSourcePath(rel)) continue;
     let stat: fs.Stats;
     try { stat = fs.statSync(abs); } catch { continue; }

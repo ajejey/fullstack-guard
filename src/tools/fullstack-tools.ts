@@ -810,13 +810,14 @@ function describeModelOutput(modelName: string, queries: DbQueries) {
   const contractStatus = queries.getFullContractStatus(modelName);
 
   const lines: string[] = [`Model: ${modelName} (${model.filePath})\n`];
+  if (model.framework === "prisma") lines.push("Prisma schema fields only; client calls and relations are not traced.");
 
   // Fields
   lines.push(`Fields (${model.fields.length}):`);
   for (const field of model.fields) {
     const status = contractStatus.find((s) => s.fieldName === field.name);
     const statusIcon = status ? (status.hasGap ? "⚠" : "✓") : "?";
-    lines.push(`  ${statusIcon} ${field.name}: ${field.type}${field.required ? " (required)" : ""}${field.auto ? " (auto)" : ""}${field.enum ? ` enum: ${field.enum.join("|")}` : ""}${field.ref ? ` ref: ${field.ref}` : ""}`);
+    lines.push(`  ${statusIcon} ${field.name}: ${field.type}${model.framework === "prisma" && field.isArray ? "[]" : ""}${field.required ? " (required)" : ""}${field.auto ? " (auto)" : ""}${field.enum ? ` enum: ${field.enum.join("|")}` : ""}${field.ref ? ` ref: ${field.ref}` : ""}`);
   }
 
   // Linked types

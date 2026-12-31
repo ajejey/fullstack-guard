@@ -14,7 +14,7 @@
  */
 
 import * as fs from "fs";
-import { walkSource } from "../utils/source-dirs.js";
+import { SOURCE_EXT, walkSource } from "../utils/source-dirs.js";
 
 /** Field names too common for a text scan to mean anything. */
 const TOO_COMMON = new Set(["id", "_id", "name", "type", "status", "value", "data", "title", "label", "key", "url", "date", "price", "quantity", "notes", "description"]);
@@ -32,6 +32,7 @@ export function projectSources(projectRoot: string): SourceFile[] {
   if (cache && cache.root === projectRoot && Date.now() - cache.at < CACHE_MS) return cache.files;
   const files: SourceFile[] = [];
   for (const f of walkSource(projectRoot).files) {
+    if (!SOURCE_EXT.test(f.rel)) continue;
     try { files.push({ rel: f.rel, text: fs.readFileSync(f.abs, "utf-8") }); } catch { /* unreadable: skip */ }
   }
   cache = { root: projectRoot, at: Date.now(), files };

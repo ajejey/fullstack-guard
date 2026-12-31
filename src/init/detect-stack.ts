@@ -10,11 +10,11 @@ import * as path from "path";
 
 /** Packages whose code fullstack-guard reads, and well-known ones it doesn't yet. */
 const READ: Record<string, string> = {
-  mongoose: "Mongoose models", next: "Next.js pages and API routes", express: "Express routes",
+  mongoose: "Mongoose models", prisma: "Prisma schema fields", "@prisma/client": "Prisma schema fields", next: "Next.js pages and API routes", express: "Express routes",
   react: "React components", zod: "Zod schemas",
 };
 const NOT_READ: Record<string, string> = {
-  "@prisma/client": "Prisma", prisma: "Prisma", "drizzle-orm": "Drizzle", typeorm: "TypeORM", sequelize: "Sequelize", kysely: "Kysely", mongodb: "the plain MongoDB driver",
+  "drizzle-orm": "Drizzle", typeorm: "TypeORM", sequelize: "Sequelize", kysely: "Kysely", mongodb: "the plain MongoDB driver",
   fastify: "Fastify", hono: "Hono", "@nestjs/core": "NestJS", koa: "Koa", "@trpc/server": "tRPC", graphql: "GraphQL",
   vue: "Vue", svelte: "Svelte", "@angular/core": "Angular", joi: "Joi", yup: "Yup", valibot: "Valibot",
 };

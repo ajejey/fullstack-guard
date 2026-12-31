@@ -11,7 +11,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import type { DbQueries } from "../db/queries.js";
-import { hashSource, indexFile } from "../morph/indexer.js";
+import { hashSource, indexFile, indexPrismaFile } from "../morph/indexer.js";
 import { MorphProject } from "../morph/project.js";
 import { diffSnapshots, snapshotFile, type ChangeSummary } from "../watcher/change-log.js";
 
@@ -48,8 +48,10 @@ export async function indexFiles(
       }
       try {
         const before = opts.describe ? snapshotFile(rel, queries) : undefined;
-        const source = morph.addSourceText(abs, bytes.toString("utf-8").replace(/^\uFEFF/, ""));
-        indexFile(source, queries, root, { hash, mtimeMs: stat.mtimeMs, size: stat.size });
+        const text = bytes.toString("utf-8").replace(/^\uFEFF/, "");
+        const stamp = { hash, mtimeMs: stat.mtimeMs, size: stat.size };
+        if (rel.endsWith(".prisma")) indexPrismaFile(text, rel, queries, stamp);
+        else indexFile(morph.addSourceText(abs, text), queries, root, stamp);
         report.indexed.push(rel);
         if (before) report.changes[rel] = diffSnapshots(before, snapshotFile(rel, queries));
       } catch (err: any) {

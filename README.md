@@ -96,11 +96,13 @@ These places come from each tool's own documentation. Day to day, fullstack-guar
 
 | Layer | Read | Not yet |
 | --- | --- | --- |
-| Database | Mongoose | Prisma, Drizzle, TypeORM |
+| Database | Mongoose, Prisma schema models and fields | Prisma client calls/relations, Drizzle, TypeORM |
 | API | Next.js App Router routes, Express | Next.js Pages API routes, Fastify, Hono, NestJS, tRPC |
 | Frontend | React | Vue, Svelte, Angular |
 | Validation | Zod | Joi, Yup, Valibot |
 | Code | TypeScript and JavaScript | other languages |
+
+Prisma support reads declared model names, field types, optionality and list fields from `.prisma` files in source folders, at the root or under `prisma/`. It does not resolve relations, trace client calls, infer defaults, read enum members or validate schemas. Model names must be unique across the indexed project.
 
 With something from the right-hand column, you still get functions, components, callers and types. You don't get the models, fields or routes of that layer. [Adding one](CONTRIBUTING.md#adding-a-framework-or-database) is the most useful contribution you can make.
 
